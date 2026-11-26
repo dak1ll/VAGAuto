@@ -31,7 +31,7 @@ jobs:
       - name: Install Android 35 platform and build-tools
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Prepare signing keystore
+      - name: Prepare signing and release version metadata
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.KS_PASS }}
@@ -43,6 +43,10 @@ jobs:
               echo "::error::Release tag builds require KEYSTORE_B64, KS_PASS, KEY_ALIAS, and KEY_PASS secrets." >&2
               exit 1
             fi
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            TAG_VER="${TAG_VER#V}"
+            echo "VERSION_NAME=$TAG_VER" >> "$GITHUB_ENV"
+            echo "VERSION_CODE=$((7 + ${GITHUB_RUN_NUMBER:-1}))" >> "$GITHUB_ENV"
           fi
           if [ -n "$KEYSTORE_B64" ]; then
             if [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then

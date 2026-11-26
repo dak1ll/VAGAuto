@@ -4,6 +4,7 @@ import com.android.apksig.ApkVerifier;
 import com.reandroid.apk.ApkModule;
 import com.reandroid.archive.ByteInputSource;
 import com.reandroid.arsc.chunk.xml.AndroidManifestBlock;
+import com.reandroid.arsc.chunk.xml.ResXmlElement;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -28,6 +29,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -74,6 +76,35 @@ public class SplitMergerTest {
         try {
             SplitMerger.hasRequiredBase(Arrays.asList(single, missing));
             fail("expected IOException for missing split");
+        } catch (IOException expected) {
+        }
+
+        File sameAlias = new File(tmp.getRoot(), "./single.apk");
+        try {
+            SplitMerger.hasRequiredBase(Arrays.asList(single, sameAlias));
+            fail("expected IOException for duplicate canonical APK paths");
+        } catch (IOException expected) {
+        }
+
+        File emptyApk = tmp.newFile("empty.apk");
+        try {
+            SplitMerger.hasRequiredBase(Arrays.asList(single, emptyApk));
+            fail("expected IOException for 0-byte APK");
+        } catch (IOException expected) {
+        }
+
+        File corruptZip = tmp.newFile("corrupt.apk");
+        try (FileOutputStream fos = new FileOutputStream(corruptZip)) {
+            fos.write("not-a-valid-zip-file".getBytes(StandardCharsets.UTF_8));
+        }
+        try {
+            SplitMerger.hasRequiredBase(Arrays.asList(single, corruptZip));
+            fail("expected IOException for corrupt ZIP APK");
+        } catch (IOException expected) {
+        }
+        try {
+            SplitMerger.mergeToSingleApk(Arrays.asList(single, corruptZip), out, key, 26);
+            fail("expected IOException for corrupt ZIP input in mergeToSingleApk");
         } catch (IOException expected) {
         }
 
@@ -124,7 +155,22 @@ public class SplitMergerTest {
 
         ApkVerifier.Result vres = new ApkVerifier.Builder(merged).build().verify();
         assertTrue("ApkVerifier failed: " + vres.getErrors(), vres.isVerified());
+        assertTrue("APK v1 or v2 scheme not verified",
+                vres.isVerifiedUsingV1Scheme() || vres.isVerifiedUsingV2Scheme());
         assertTrue("APK v2 scheme not verified", vres.isVerifiedUsingV2Scheme());
+        assertTrue("APK v3 scheme not verified", vres.isVerifiedUsingV3Scheme());
+
+        try (ApkModule mergedMod = ApkModule.loadApkFile(merged)) {
+            AndroidManifestBlock mergedMf = mergedMod.getAndroidManifest();
+            assertNotNull("merged manifest missing", mergedMf);
+            assertFalse("merged APK must not be marked as split", mergedMf.isSplit());
+            assertNull("merged APK must not have split name", mergedMf.getSplit());
+            ResXmlElement appEl = mergedMf.getApplicationElement();
+            if (appEl != null) {
+                assertNull("merged APK must not have isSplitRequired",
+                        appEl.searchAttributeByName("isSplitRequired"));
+            }
+        }
 
         Set<String> entries = new HashSet<>();
         try (ZipFile zf = new ZipFile(merged)) {

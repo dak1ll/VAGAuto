@@ -13,6 +13,7 @@ import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.graphics.Color;
@@ -96,6 +97,9 @@ public final class InstallActivity extends Activity {
     private static final String VENDING = "com.android.vending";
     private static final String GOOGLE_INSTALLER = "com.google.android.packageinstaller";
     private static final String AOSP_INSTALLER = "com.android.packageinstaller";
+    private static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
+    private static final String SHIZUKU_MANAGER_PROVIDER = "moe.shizuku.manager.ShizukuManagerProvider";
+    private static final String SHIZUKU_API_PERMISSION = "moe.shizuku.manager.permission.API_V23";
     private static final String KOFI_URL = "https://ko-fi.com/forsblomdev";
     private static final int REQ_INSTALL = 1;
     private static final int REQ_PICK = 2;
@@ -688,17 +692,17 @@ public final class InstallActivity extends Activity {
         if (staged == null || targetPackage == null) {
             return false;
         }
-        if (!isShizukuInstalled()) {
-            return false; // no Shizuku at all -> caller falls back to the app path
-        }
         try {
             if (Shizuku.pingBinder()) {
                 shizukuProceed();
-            } else {
-                // Binder not connected yet. Wait for it (sticky listener calls shizukuProceed).
-                awaitingBinder = true;
-                print(getString(R.string.log_shizuku_connecting), Color.rgb(0xB0, 0x60, 0x00));
+                return true;
             }
+            if (!isShizukuInstalled()) {
+                return false; // no Shizuku at all -> caller falls back to the app path
+            }
+            // Binder not connected yet. Wait for it (sticky listener calls shizukuProceed).
+            awaitingBinder = true;
+            print(getString(R.string.log_shizuku_connecting), Color.rgb(0xB0, 0x60, 0x00));
             return true; // took over; do not fall back to the app path
         } catch (Throwable t) {
             print(getString(R.string.log_shizuku_unavailable, String.valueOf(t.getMessage())),
@@ -709,10 +713,43 @@ public final class InstallActivity extends Activity {
 
     private boolean isShizukuInstalled() {
         try {
-            getPackageManager().getPackageInfo("moe.shizuku.privileged.api", 0);
-            return true;
-        } catch (Throwable t) {
-            return false;
+            if (Shizuku.pingBinder()) {
+                return true;
+            }
+        } catch (Throwable ignore) {
+            // fall through to package/provider checks
+        }
+        return findShizukuManagerPackage() != null;
+    }
+
+    /**
+     * Returns the installed Shizuku manager package or a compatible fork (such as Shevery),
+     * or null if none is found.
+     */
+    private String findShizukuManagerPackage() {
+        PackageManager pm = getPackageManager();
+        try {
+            List<ProviderInfo> providers = pm.queryContentProviders(null, 0, 0);
+            if (providers != null) {
+                for (ProviderInfo p : providers) {
+                    if (SHIZUKU_MANAGER_PROVIDER.equals(p.name)) {
+                        return p.packageName;
+                    }
+                }
+            }
+        } catch (RuntimeException ignore) {
+            // fall back to package / permission checks
+        }
+        try {
+            pm.getPackageInfo(SHIZUKU_PACKAGE, 0);
+            return SHIZUKU_PACKAGE;
+        } catch (PackageManager.NameNotFoundException ignore) {
+            // no official package
+        }
+        try {
+            return pm.getPermissionInfo(SHIZUKU_API_PERMISSION, 0).packageName;
+        } catch (Throwable ignore) {
+            return null;
         }
     }
 
@@ -1006,17 +1043,20 @@ public final class InstallActivity extends Activity {
      * </ol>
      */
     private void installSplitBundle() {
+        if (bundle == null || bundle.apks.isEmpty()) {
+            return;
+        }
+        final List<File> apks = new ArrayList<>(bundle.apks);
         splitInstall = true;
         viaShell = false;
         verifyPending = false; // these paths verify when they return, not via onResume
         installStartedAt = System.currentTimeMillis();
-        print(getString(R.string.log_installing_apks, bundle.apks.size()));
-        new Thread(this::doSplitInstall).start();
+        print(getString(R.string.log_installing_apks, apks.size()));
+        new Thread(() -> doSplitInstall(apks)).start();
     }
 
     /** Runs on a worker thread: probe root, then take the best path (see installSplitBundle). */
-    private void doSplitInstall() {
-        final List<File> apks = new ArrayList<>(bundle.apks);
+    private void doSplitInstall(final List<File> apks) {
         final String probe = Root.run("echo UA_ROOT_$(id -u)");
         if (probe == null || !probe.contains("UA_ROOT_0")) {
             final boolean denied = probe != null && probe.contains("UA_ROOT_");
@@ -1112,6 +1152,10 @@ public final class InstallActivity extends Activity {
     }
 
     private void onMergeSuccess(File mergedOut) {
+        if (isFinishing() || isDestroyed()) {
+            merging = false;
+            return;
+        }
         merging = false;
         bundle = null;
         splitInstall = false;
@@ -1136,6 +1180,10 @@ public final class InstallActivity extends Activity {
     }
 
     private void onMergeFailed(Throwable t) {
+        if (isFinishing() || isDestroyed()) {
+            merging = false;
+            return;
+        }
         merging = false;
         updateInstallButton();
         String label = stagedLabel != null ? stagedLabel

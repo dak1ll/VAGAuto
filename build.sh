@@ -16,6 +16,8 @@ SDK=${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}
 BT=$SDK/build-tools/35.0.0
 JAR=$SDK/platforms/android-35/android.jar
 APK=unknownauto.apk
+VERSION_CODE=${VERSION_CODE:-7}
+VERSION_NAME=${VERSION_NAME:-1.6}
 MODE=${1:-build}
 
 # --- dependencies (Shizuku API, ARSCLib, apksig) ---------------------------
@@ -43,13 +45,14 @@ LIB_JARS="libs/shizuku-api.jar libs/shizuku-aidl.jar libs/shizuku-shared.jar lib
 LIBS=$(echo $LIB_JARS | tr ' ' ':')
 
 rm -rf build
-mkdir -p build/classes build/dex build/gen
+mkdir -p build/classes build/dex build/gen build/javares
 
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -o build/base.apk -I "$JAR" \
     --manifest AndroidManifest.xml \
     --java build/gen --auto-add-overlay -R build/res.zip \
-    --min-sdk-version 26 --target-sdk-version 35
+    --min-sdk-version 26 --target-sdk-version 35 \
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
 
 # AIDL -> generated Java (the Shizuku user-service interface)
 $BT/aidl -p "$SDK/platforms/android-35/framework.aidl" -I src -o build/gen src/com/mag/unknownauto/IShellService.aidl
@@ -60,8 +63,18 @@ javac --release 17 -nowarn -Xlint:-options -encoding UTF-8 -classpath "$JAR:$LIB
 $BT/d8 --release --min-api 26 --lib "$JAR" --output build/dex \
     build/classes.jar $LIB_JARS
 
+rm -rf build/javares
+mkdir -p build/javares
+for j in $LIB_JARS; do
+    unzip -oq "$j" -d build/javares -x '*.class' 'META-INF/*' 'META-INF/' 'LICENSE' 'module-info.class' >/dev/null 2>&1 || true
+done
+find build/javares -type d -empty -delete
+
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q ../unsigned.apk classes*.dex)
+if [ -n "$(ls -A build/javares)" ]; then
+    (cd build/javares && zip -qr ../unsigned.apk .)
+fi
 $BT/zipalign -f 4 build/unsigned.apk build/aligned.apk
 
 KEYSTORE="${KEYSTORE:-keys/unknownauto.keystore}"
@@ -83,6 +96,7 @@ $BT/apksigner -J-enable-native-access=ALL-UNNAMED sign --ks "$KEYSTORE" \
     --ks-pass "pass:$KS_PASS" --ks-key-alias "$KEY_ALIAS" --key-pass "pass:$KEY_PASS" \
     --out $APK build/aligned.apk
 rm -f $APK.idsig
+unzip -l $APK | grep -q ' arsclib.properties$' || { echo "arsclib.properties is missing from $APK" >&2; exit 1; }
 echo "built $APK"
 
 if [ "$MODE" = "install" ]; then
