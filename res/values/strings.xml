@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UnknownAuto</string>
+    <string name="app_subtitle">Install with Google Play attribution, so Android Auto accepts it.</string>
+
+    <!-- Main buttons -->
+    <string name="btn_load_apk">Load APK or XAPK…</string>
+    <string name="btn_install_empty">Install for Android Auto (load an APK or XAPK first)</string>
+    <string name="btn_install_aa">Install %1$s for Android Auto</string>
+    <string name="btn_install_split">Install %1$s (multi-APK)</string>
+    <string name="btn_merge_splits">Merge into 1 APK (re-signs)</string>
+    <string name="btn_merging_splits">Merging splits…</string>
+    <string name="btn_shizuku_installed">Shizuku: installed</string>
+    <string name="btn_install_shizuku">Install Shizuku (for phone-only)</string>
+    <string name="btn_show_details">Show details ▾</string>
+    <string name="btn_hide_details">Hide details ▴</string>
+    <string name="support_kofi">♥ Support UnknownAuto on Ko-fi</string>
+
+    <!-- Common dialog actions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_merge_re_sign">Merge into 1 APK (re-signs)</string>
+    <string name="action_install_without_play_mark">Install without Play mark</string>
+    <string name="action_merge_confirm">Merge &amp; Install</string>
+
+    <!-- Non-root split merge dialogs -->
+    <string name="dialog_split_noroot_title">Split XAPK without root</string>
+    <string name="dialog_split_noroot_body">Without root, Android cannot give a multi-APK install session the Google Play mark, so Android Auto won\'t show Car App Library apps.\n\nYou can merge the splits into 1 APK (with a local re-signature) so it installs with Google Play attribution, or install as-is without the Play mark.</string>
+    <string name="dialog_merge_warn_title">Re-sign and merge into 1 APK?</string>
+    <string name="dialog_merge_warn_body">Merging creates a single APK signed with your device\'s local key instead of the original developer\'s key.\n\n• If this app is already installed, uninstall it first (its data will be lost).\n• Apps with strict signature or tamper checks may refuse to run.</string>
+
+    <!-- Device / staging logs -->
+    <string name="log_root_detected">Root (su) detected — a multi-APK XAPK installs with the full Play mark through it.</string>
+    <string name="log_no_apk_loaded">No APK loaded yet. Tap “Load APK or XAPK…” to choose one, or open an .apk or .xapk with UnknownAuto.</string>
+    <string name="log_nothing_loaded">Nothing loaded. Tap “Load APK or XAPK…” first.</string>
+    <string name="log_stageonly_single_only">stageonly works for a single APK only.</string>
+    <string name="log_stageonly_done">\nStaged and granted to the package installer.</string>
+    <string name="log_stageonly_hint">The shell can now launch the installer against that URI.</string>
+    <string name="log_ready_single">Ready. Tap “Install” to install %1$s for Android Auto.</string>
+    <string name="log_ready_split">Ready. Tap “Install” to install %1$s.</string>
+    <string name="device_installer_none">none found</string>
+    <string name="device_line_fmt">%1$s %2$s, Android %3$s (SDK %4$d), package installer %5$s\n</string>
+    <string name="log_apk_path_missing">apk path not found: %1$s</string>
+    <string name="log_read_apk_error">Could not read the APK: %1$s</string>
+    <string name="log_loading">Loading…</string>
+    <string name="log_read_xapk_error">Could not read the XAPK: %1$s</string>
+    <string name="log_xapk_summary">XAPK: %1$s</string>
+    <string name="log_xapk_pkg_mismatch">✖ manifest.json names %1$s but the base APK is %2$s.</string>
+    <string name="log_xapk_ignoring_obb">Ignoring an OBB for another app: %1$s</string>
+    <string name="log_xapk_split_notice">This XAPK is split into %1$d APKs. A rooted phone installs them with the full Google Play mark (the session is created under Google Play as root); without root Android\'s installer gives the mark to a single APK only, so you can merge the splits into 1 APK (re-signs) or install them together without the Play mark.</string>
+    <string name="log_stage_apk_error">Could not stage the APK: %1$s</string>
+    <string name="log_invalid_apk">Not a valid APK: %1$s</string>
+    <string name="log_loaded_apk">Loaded %1$s (%2$s), v%3$s, %4$d kB</string>
+    <string name="log_need_install_perm">UnknownAuto needs the \"Install unknown apps\" permission. Opening settings — allow it, then reopen UnknownAuto.</string>
+
+    <!-- Xapk summary & errors -->
+    <string name="xapk_desc_one">1 APK</string>
+    <string name="xapk_desc_multi">%1$d APKs (base + %2$s)</string>
+    <plurals name="xapk_desc_obb">
+        <item quantity="one">, %1$d OBB file</item>
+        <item quantity="other">, %1$d OBB files</item>
+    </plurals>
+    <plurals name="xapk_desc_skipped">
+        <item quantity="one">; skipped %1$d split for other CPU types</item>
+        <item quantity="other">; skipped %1$d splits for other CPU types</item>
+    </plurals>
+    <string name="xapk_err_mkdir">cannot create %1$s</string>
+    <string name="xapk_err_no_apk">no APK inside</string>
+    <string name="xapk_err_no_base">can\'t tell which of its %1$d APKs is the base (no manifest.json)</string>
+    <string name="xapk_err_manifest_large">manifest.json is too large</string>
+    <string name="xapk_err_manifest_json">manifest.json is not valid JSON</string>
+
+    <!-- Preflight & single-APK install -->
+    <string name="log_already_installed">Already installed: v%1$s (installer %2$s)</string>
+    <string name="banner_downgrade">✖  A newer %1$s (v%2$s) is installed\nUninstall it first, then install this one.</string>
+    <string name="log_downgrade">✖ Android does not install an older version over a newer one.</string>
+    <string name="banner_wrong_key">✖  The installed %1$s is signed with another key\nUninstall it first (its data is lost), then install.</string>
+    <string name="log_wrong_key">✖ Android only updates an app with an APK signed by the same key.</string>
+    <string name="log_tap_install">Tap “Install” on the phone…</string>
+    <string name="log_no_installer_handled">No system installer handled the request: %1$s</string>
+    <string name="log_only_third_party_installer">%1$s is the only APK installer on this phone; its installs can\'t get the Play mark.</string>
+    <string name="log_using_system_installer">%1$s also installs APKs on this phone; using the system installer (%2$s) instead, since only it can give the Play mark.</string>
+
+    <!-- Shizuku -->
+    <string name="log_shizuku_connecting">Connecting to Shizuku… if nothing happens, start Shizuku (Developer options → Wireless debugging, then Shizuku → Start).</string>
+    <string name="log_shizuku_unavailable">Shizuku unavailable: %1$s</string>
+    <string name="log_shizuku_old">Shizuku is too old (pre-v11); update it.</string>
+    <string name="log_shizuku_request_perm">Grant UnknownAuto the Shizuku permission; it will then install.</string>
+    <string name="log_shizuku_error">Shizuku error: %1$s</string>
+    <string name="log_shizuku_perm_denied">Shizuku permission denied.</string>
+    <string name="log_no_system_installer">No system package installer takes APK installs on this phone.</string>
+    <string name="log_shizuku_launching">asking Shizuku to run the installer (%1$s) as shell…</string>
+    <string name="log_shizuku_tap_hint">tap Update / Install if it asks (and “Install anyway” if Play Protect asks)…</string>
+    <string name="log_installer_launched_shell">Installer launched as shell.</string>
+    <string name="log_installer_launch_failed">Installer launch failed: %1$s</string>
+    <string name="log_trying_normal_way">Trying the installer the normal way…</string>
+    <string name="log_shizuku_bind_failed">Shizuku bind failed: %1$s</string>
+    <string name="log_dropped_mark_shell">The installer dropped the Play mark when started as shell. Some Android builds keep it only the other way; trying that once…</string>
+    <string name="log_dropped_mark_app">The installer dropped the Play mark when started by UnknownAuto. Some Android builds keep it only the other way; trying that once…</string>
+    <string name="banner_one_more_step">…  One more step\nConfirm the update once more.</string>
+    <string name="log_start_shizuku_for_log">(Start Shizuku to see the installer\'s own reason here.)</string>
+    <string name="log_installer_log_header">\ninstaller log:</string>
+    <string name="log_installer_log_empty">(nothing logged by the installer)</string>
+
+    <!-- Split merge & split install -->
+    <string name="log_merging_splits">Merging %1$d APKs into a single APK…</string>
+    <string name="log_merge_obb_warning">Note: this XAPK has OBB files; the single-APK Play-attributed installer flow cannot place OBB files without root.</string>
+    <string name="log_merge_done">Merged into 1 APK and re-signed locally.</string>
+    <string name="banner_merge_failed">✖  Could not merge %1$s\nSee details for the error.</string>
+    <string name="log_merge_failed">✖ Split merge failed: %1$s</string>
+
+    <string name="log_installing_apks">Installing %1$d APKs…</string>
+    <string name="log_root_denied_plain">Root was denied — installing without the Play mark.</string>
+    <string name="log_no_root_plain">No root on this phone — installing without the Play mark.</string>
+    <string name="log_installing_root_play">Installing as root, under Google Play…</string>
+    <string name="log_no_play_root_name_only">Google Play isn\'t installed; installing as root with the Play installer name only.</string>
+    <string name="log_installed_root_play">Installed as root, under Google Play.</string>
+    <string name="log_full_mark_fallback">The full Play mark didn\'t go through; installing as root with the Play installer name only.</string>
+    <string name="log_installing_apks_root">Installing %1$d APKs as root…</string>
+    <string name="log_root_denied_ordinary">Root was denied — installing the ordinary way (no Play mark).</string>
+    <string name="log_no_root_ordinary">No root on this phone — installing the ordinary way (no Play mark).</string>
+    <string name="log_installed_apks_root">Installed %1$d APKs as root.</string>
+    <string name="banner_root_install_failed">✖  %1$s was not installed\nThe root install failed — see details.</string>
+    <string name="log_root_install_failed">✖ root install failed:</string>
+
+    <string name="log_writing_session">Writing %1$d APKs into one install…</string>
+    <string name="banner_session_write_failed">✖  %1$s was not installed\nIts APKs could not be handed to Android — see details.</string>
+    <string name="log_session_write_failed">Could not write the install: %1$s</string>
+    <string name="log_session_prompt_failed">Could not open the install prompt: %1$s</string>
+    <string name="log_installed">Installed.</string>
+    <string name="banner_not_installed_cancelled">✖  %1$s was not installed\nThe install was cancelled.</string>
+    <string name="banner_not_installed_refused">✖  %1$s was not installed\nAndroid refused it — see details.</string>
+    <string name="log_install_status">✖ install %1$s</string>
+    <string name="log_install_status_msg">✖ install %1$s: %2$s</string>
+    <string name="status_cancelled">cancelled</string>
+    <string name="status_blocked">blocked</string>
+    <string name="status_conflict">conflicts with an installed app</string>
+    <string name="status_incompatible">incompatible with this phone</string>
+    <string name="status_invalid">invalid</string>
+    <string name="status_storage">out of storage</string>
+    <string name="status_failed">failed</string>
+
+    <!-- OBB files -->
+    <plurals name="log_copying_obbs">
+        <item quantity="one">Copying %1$d OBB file to %2$s/%3$s…</item>
+        <item quantity="other">Copying %1$d OBB files to %2$s/%3$s…</item>
+    </plurals>
+    <string name="log_obbs_copied">OBB files copied.</string>
+    <string name="log_obbs_copied_root">OBB files copied (as root).</string>
+    <string name="log_obbs_denied">✖ Android didn\'t let UnknownAuto write the OBB files. Grant root or start Shizuku, then load the XAPK and install it again.</string>
+    <string name="log_obbs_copied_shizuku">OBB files copied (through Shizuku).</string>
+    <string name="log_obbs_copy_failed">✖ Could not copy the OBB files: %1$s</string>
+    <string name="log_shizuku_failed_short">Shizuku failed</string>
+
+    <!-- Shizuku downloader -->
+    <string name="log_shizuku_already_installed">Shizuku is already installed.</string>
+    <string name="log_downloading_shizuku">Downloading the latest Shizuku…</string>
+    <string name="log_downloaded_shizuku">Downloaded Shizuku (%1$d kB).</string>
+    <string name="log_download_shizuku_failed">Could not download Shizuku: %1$s</string>
+    <string name="log_opening_shizuku_page">Opening the Shizuku page — install it, then reopen UnknownAuto.</string>
+    <string name="err_no_shizuku_apk">no APK in the latest Shizuku release</string>
+    <string name="err_empty_download">empty download</string>
+    <string name="log_tap_install_shizuku">Tap Install to add Shizuku. Then start it (Developer options → Wireless debugging, then Shizuku → Start) and reopen UnknownAuto.</string>
+    <string name="log_install_failed_or_cancelled">Install failed or was cancelled.</string>
+
+    <!-- Verification -->
+    <string name="banner_not_installed_details">✖  %1$s is not installed\nThe install was cancelled or refused — see details.</string>
+    <string name="banner_installed_ok">✔  %1$s installed\nAndroid Auto will accept it.</string>
+    <string name="toast_installed_ok">%1$s installed — Android Auto will accept it</string>
+    <string name="log_aa_will_accept">✔ Android Auto will accept %1$s</string>
+    <string name="banner_was_not_installed_details">✖  %1$s was not installed\nThe install was cancelled or refused — see details.</string>
+    <string name="log_nothing_installed_old_record">✖ nothing was installed — %1$s still has its old install record (installer=%2$s)</string>
+    <string name="banner_split_installed_no_mark">✔  %1$s installed, without the Google Play mark\nAndroid Auto shows it only with Unknown sources on in its developer settings, and not at all if it\'s a Car App Library app.</string>
+    <string name="log_split_installed_no_mark">Installed from a split XAPK without the Play mark (installer=%1$s, initiating=com.android.shell). The full-mark path (create the session under Google Play as root) wasn\'t used or fell back. Android Auto won\'t project this install.</string>
+    <string name="log_installed_without_mark">✖ installed without the Play mark (initiator=%1$s, installer=%2$s)</string>
+    <string name="third_party_installer_generic">another installer app</string>
+    <string name="third_party_installer_your">the installer app you use</string>
+    <string name="log_third_party_installer_hint">The install was done by %1$s, not by the system package installer, so it can\'t carry the Play mark. Turn off %2$s as the default APK installer (in its own settings, or Settings → Apps → %2$s → Set as default → Clear defaults) and tap Install again.</string>
+    <string name="banner_installed_without_mark">✖  Installed, but without the Google Play mark\nAndroid Auto won\'t accept it — see details.</string>
+    <string name="log_start_shizuku_retry">Start Shizuku and tap Install again: this phone needs the installer started as shell.</string>
+    <string name="banner_pkg_not_installed">✖  %1$s is not installed</string>
+</resources>

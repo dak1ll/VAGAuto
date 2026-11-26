@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UnknownAuto</string>
+    <string name="app_subtitle">Устанавливает APK с меткой Google Play, чтобы Android Auto их принимал.</string>
+
+    <!-- Основные кнопки -->
+    <string name="btn_load_apk">Выбрать APK или XAPK…</string>
+    <string name="btn_install_empty">Установить для Android Auto (сначала выберите APK или XAPK)</string>
+    <string name="btn_install_aa">Установить %1$s для Android Auto</string>
+    <string name="btn_install_split">Установить %1$s (мульти-APK)</string>
+    <string name="btn_merge_splits">Объединить в 1 APK (смена подписи)</string>
+    <string name="btn_merging_splits">Объединение APK…</string>
+    <string name="btn_shizuku_installed">Shizuku: установлен</string>
+    <string name="btn_install_shizuku">Установить Shizuku (без ПК)</string>
+    <string name="btn_show_details">Показать детали ▾</string>
+    <string name="btn_hide_details">Скрыть детали ▴</string>
+    <string name="support_kofi">♥ Поддержать UnknownAuto на Ko-fi</string>
+
+    <!-- Кнопки диалогов -->
+    <string name="action_cancel">Отмена</string>
+    <string name="action_merge_re_sign">Объединить в 1 APK (смена подписи)</string>
+    <string name="action_install_without_play_mark">Установить как есть (без метки Play)</string>
+    <string name="action_merge_confirm">Объединить и установить</string>
+
+    <!-- Диалоги объединения split XAPK без root -->
+    <string name="dialog_split_noroot_title">Разделённый XAPK без root</string>
+    <string name="dialog_split_noroot_body">Без root Android не может выдать сессии из нескольких APK метку Google Play, поэтому Android Auto не примет приложения на Car App Library.\n\nВы можете объединить части в 1 APK (со сменой подписи) и установить с меткой Google Play, либо установить как есть без метки Play.</string>
+    <string name="dialog_merge_warn_title">Объединить в 1 APK и переподписать?</string>
+    <string name="dialog_merge_warn_body">При объединении создаётся один APK, подписанный локальным ключом устройства вместо ключа исходного разработчика.\n\n• Если приложение уже установлено, сначала удалите его (данные будут потеряны).\n• Приложения со строгой проверкой подписи или целостности могут отказаться запускаться.</string>
+
+    <!-- Логи устройства и подготовки -->
+    <string name="log_root_detected">Обнаружен root (su) — мульти-APK XAPK устанавливается через него с полной меткой Play.</string>
+    <string name="log_no_apk_loaded">APK ещё не выбран. Нажмите «Выбрать APK или XAPK…» или откройте .apk / .xapk через UnknownAuto.</string>
+    <string name="log_nothing_loaded">Ничего не загружено. Сначала нажмите «Выбрать APK или XAPK…».</string>
+    <string name="log_stageonly_single_only">Режим stageonly работает только для одиночного APK.</string>
+    <string name="log_stageonly_done">\nПодготовлено и выдано разрешение установщику пакетов.</string>
+    <string name="log_stageonly_hint">Теперь shell может запустить установщик по этому URI.</string>
+    <string name="log_ready_single">Готово. Нажмите «Установить», чтобы установить %1$s для Android Auto.</string>
+    <string name="log_ready_split">Готово. Нажмите «Установить», чтобы установить %1$s.</string>
+    <string name="device_installer_none">не найден</string>
+    <string name="device_line_fmt">%1$s %2$s, Android %3$s (SDK %4$d), установщик %5$s\n</string>
+    <string name="log_apk_path_missing">Путь к APK не найден: %1$s</string>
+    <string name="log_read_apk_error">Не удалось прочитать APK: %1$s</string>
+    <string name="log_loading">Загрузка…</string>
+    <string name="log_read_xapk_error">Не удалось прочитать XAPK: %1$s</string>
+    <string name="log_xapk_summary">XAPK: %1$s</string>
+    <string name="log_xapk_pkg_mismatch">✖ В manifest.json указан пакет %1$s, но базовый APK — %2$s.</string>
+    <string name="log_xapk_ignoring_obb">Пропускаем OBB для другого приложения: %1$s</string>
+    <string name="log_xapk_split_notice">Этот XAPK разбит на %1$d APK. На телефоне с root они устанавливаются с полной меткой Google Play (сессия создаётся от имени Google Play); без root системный установщик даёт метку только одному APK — вы можете объединить части в 1 APK (смена подписи) или установить их вместе без метки Play.</string>
+    <string name="log_stage_apk_error">Не удалось подготовить APK: %1$s</string>
+    <string name="log_invalid_apk">Некорректный APK: %1$s</string>
+    <string name="log_loaded_apk">Загружен %1$s (%2$s), v%3$s, %4$d КБ</string>
+    <string name="log_need_install_perm">UnknownAuto требуется разрешение «Установка из неизвестных источников». Открываю настройки — разрешите его и снова откройте UnknownAuto.</string>
+
+    <!-- Сводка и ошибки Xapk -->
+    <string name="xapk_desc_one">1 APK</string>
+    <string name="xapk_desc_multi">%1$d APK (base + %2$s)</string>
+    <plurals name="xapk_desc_obb">
+        <item quantity="one">, %1$d файл OBB</item>
+        <item quantity="few">, %1$d файла OBB</item>
+        <item quantity="many">, %1$d файлов OBB</item>
+        <item quantity="other">, %1$d файла OBB</item>
+    </plurals>
+    <plurals name="xapk_desc_skipped">
+        <item quantity="one">; пропущен %1$d сплит для других CPU</item>
+        <item quantity="few">; пропущено %1$d сплита для других CPU</item>
+        <item quantity="many">; пропущено %1$d сплитов для других CPU</item>
+        <item quantity="other">; пропущено %1$d сплита для других CPU</item>
+    </plurals>
+    <string name="xapk_err_mkdir">не удалось создать %1$s</string>
+    <string name="xapk_err_no_apk">внутри нет APK</string>
+    <string name="xapk_err_no_base">не удаётся определить базовый из %1$d APK (нет manifest.json)</string>
+    <string name="xapk_err_manifest_large">manifest.json слишком большой</string>
+    <string name="xapk_err_manifest_json">manifest.json содержит некорректный JSON</string>
+
+    <!-- Предпроверка и установка одного APK -->
+    <string name="log_already_installed">Уже установлено: v%1$s (установщик %2$s)</string>
+    <string name="banner_downgrade">✖  Установлена более новая версия %1$s (v%2$s)\nСначала удалите её, затем установите эту.</string>
+    <string name="log_downgrade">✖ Android не позволяет установить старую версию поверх новой.</string>
+    <string name="banner_wrong_key">✖  Установленный %1$s подписан другим ключом\nСначала удалите его (данные будут потеряны), затем установите.</string>
+    <string name="log_wrong_key">✖ Android обновляет приложение только при совпадении ключа подписи.</string>
+    <string name="log_tap_install">Нажмите «Установить» на телефоне…</string>
+    <string name="log_no_installer_handled">Системный установщик не обработал запрос: %1$s</string>
+    <string name="log_only_third_party_installer">%1$s — единственный установщик APK на этом телефоне; его установки не получают метку Play.</string>
+    <string name="log_using_system_installer">%1$s также устанавливает APK; используем системный установщик (%2$s), так как только он выдаёт метку Play.</string>
+
+    <!-- Shizuku -->
+    <string name="log_shizuku_connecting">Подключение к Shizuku… если ничего не происходит, запустите Shizuku (Для разработчиков → Беспроводная отладка, затем в Shizuku → Запуск).</string>
+    <string name="log_shizuku_unavailable">Shizuku недоступен: %1$s</string>
+    <string name="log_shizuku_old">Версия Shizuku устарела (ниже v11); обновите его.</string>
+    <string name="log_shizuku_request_perm">Разрешите UnknownAuto доступ в Shizuku; затем установка продолжится.</string>
+    <string name="log_shizuku_error">Ошибка Shizuku: %1$s</string>
+    <string name="log_shizuku_perm_denied">Доступ в Shizuku отклонён.</string>
+    <string name="log_no_system_installer">На этом телефоне нет системного установщика пакетов для APK.</string>
+    <string name="log_shizuku_launching">просим Shizuku запустить установщик (%1$s) от shell…</string>
+    <string name="log_shizuku_tap_hint">нажмите «Обновить» / «Установить» при запросе (и «Всё равно установить», если спросит Play Защита)…</string>
+    <string name="log_installer_launched_shell">Установщик запущен через shell.</string>
+    <string name="log_installer_launch_failed">Не удалось запустить установщик: %1$s</string>
+    <string name="log_trying_normal_way">Пробуем обычный запуск установщика…</string>
+    <string name="log_shizuku_bind_failed">Не удалось привязаться к Shizuku: %1$s</string>
+    <string name="log_dropped_mark_shell">Установщик сбросил метку Play при запуске от shell. На некоторых прошивках она сохраняется только при обычном запуске; пробуем так один раз…</string>
+    <string name="log_dropped_mark_app">Установщик сбросил метку Play при запуске из UnknownAuto. На некоторых прошивках она сохраняется только при запуске от shell; пробуем так один раз…</string>
+    <string name="banner_one_more_step">…  Ещё один шаг\nПодтвердите обновление ещё раз.</string>
+    <string name="log_start_shizuku_for_log">(Запустите Shizuku, чтобы увидеть причину из журнала установщика.)</string>
+    <string name="log_installer_log_header">\nжурнал установщика:</string>
+    <string name="log_installer_log_empty">(установщик ничего не записал в журнал)</string>
+
+    <!-- Объединение и установка сплитов -->
+    <string name="log_merging_splits">Объединение %1$d APK в один файл…</string>
+    <string name="log_merge_obb_warning">Примечание: в XAPK есть файлы OBB. Установка единого APK с меткой Play не переносит OBB без root.</string>
+    <string name="log_merge_done">Объединено в 1 APK и переподписано локально.</string>
+    <string name="banner_merge_failed">✖  Не удалось объединить %1$s\nПодробности ошибки ниже.</string>
+    <string name="log_merge_failed">✖ Ошибка объединения: %1$s</string>
+
+    <string name="log_installing_apks">Установка %1$d APK…</string>
+    <string name="log_root_denied_plain">В root отказано — устанавливаем без метки Play.</string>
+    <string name="log_no_root_plain">На телефоне нет root — устанавливаем без метки Play.</string>
+    <string name="log_installing_root_play">Установка через root от имени Google Play…</string>
+    <string name="log_no_play_root_name_only">Google Play не установлен; ставим через root только с именем установщика Play.</string>
+    <string name="log_installed_root_play">Установлено через root от имени Google Play.</string>
+    <string name="log_full_mark_fallback">Полная метка Play не прошла; ставим через root только с именем установщика Play.</string>
+    <string name="log_installing_apks_root">Установка %1$d APK через root…</string>
+    <string name="log_root_denied_ordinary">В root отказано — обычная установка (без метки Play).</string>
+    <string name="log_no_root_ordinary">На телефоне нет root — обычная установка (без метки Play).</string>
+    <string name="log_installed_apks_root">Установлено %1$d APK через root.</string>
+    <string name="banner_root_install_failed">✖  %1$s не установлен\nУстановка через root завершилась ошибкой — см. детали.</string>
+    <string name="log_root_install_failed">✖ ошибка установки через root:</string>
+
+    <string name="log_writing_session">Передача %1$d APK в одну сессию установки…</string>
+    <string name="banner_session_write_failed">✖  %1$s не установлен\nНе удалось передать APK системе — см. детали.</string>
+    <string name="log_session_write_failed">Не удалось записать сессию: %1$s</string>
+    <string name="log_session_prompt_failed">Не удалось открыть окно установки: %1$s</string>
+    <string name="log_installed">Установлено.</string>
+    <string name="banner_not_installed_cancelled">✖  %1$s не установлен\nУстановка отменена.</string>
+    <string name="banner_not_installed_refused">✖  %1$s не установлен\nAndroid отклонил установку — см. детали.</string>
+    <string name="log_install_status">✖ установка: %1$s</string>
+    <string name="log_install_status_msg">✖ установка (%1$s): %2$s</string>
+    <string name="status_cancelled">отменено</string>
+    <string name="status_blocked">заблокировано</string>
+    <string name="status_conflict">конфликт с установленным приложением</string>
+    <string name="status_incompatible">несовместимо с этим телефоном</string>
+    <string name="status_invalid">повреждённый пакет</string>
+    <string name="status_storage">недостаточно памяти</string>
+    <string name="status_failed">ошибка</string>
+
+    <!-- Файлы OBB -->
+    <plurals name="log_copying_obbs">
+        <item quantity="one">Копирование %1$d файла OBB в %2$s/%3$s…</item>
+        <item quantity="few">Копирование %1$d файлов OBB в %2$s/%3$s…</item>
+        <item quantity="many">Копирование %1$d файлов OBB в %2$s/%3$s…</item>
+        <item quantity="other">Копирование %1$d файла OBB в %2$s/%3$s…</item>
+    </plurals>
+    <string name="log_obbs_copied">Файлы OBB скопированы.</string>
+    <string name="log_obbs_copied_root">Файлы OBB скопированы (через root).</string>
+    <string name="log_obbs_denied">✖ Android не дал UnknownAuto записать файлы OBB. Выдайте root или запустите Shizuku, затем снова откройте XAPK и установите.</string>
+    <string name="log_obbs_copied_shizuku">Файлы OBB скопированы (через Shizuku).</string>
+    <string name="log_obbs_copy_failed">✖ Не удалось скопировать OBB: %1$s</string>
+    <string name="log_shizuku_failed_short">ошибка Shizuku</string>
+
+    <!-- Загрузчик Shizuku -->
+    <string name="log_shizuku_already_installed">Shizuku уже установлен.</string>
+    <string name="log_downloading_shizuku">Загрузка актуального Shizuku…</string>
+    <string name="log_downloaded_shizuku">Загружен Shizuku (%1$d КБ).</string>
+    <string name="log_download_shizuku_failed">Не удалось скачать Shizuku: %1$s</string>
+    <string name="log_opening_shizuku_page">Открываю страницу Shizuku — установите его и вернитесь в UnknownAuto.</string>
+    <string name="err_no_shizuku_apk">в последнем релизе Shizuku нет APK</string>
+    <string name="err_empty_download">пустой файл</string>
+    <string name="log_tap_install_shizuku">Нажмите «Установить», чтобы добавить Shizuku. Затем запустите его (Для разработчиков → Беспроводная отладка, в Shizuku → Запуск) и вернитесь в UnknownAuto.</string>
+    <string name="log_install_failed_or_cancelled">Установка отменена или завершилась ошибкой.</string>
+
+    <!-- Проверка установки -->
+    <string name="banner_not_installed_details">✖  %1$s не установлен\nУстановка отменена или отклонена — см. детали.</string>
+    <string name="banner_installed_ok">✔  %1$s установлен\nAndroid Auto примет его.</string>
+    <string name="toast_installed_ok">%1$s установлен — Android Auto примет его</string>
+    <string name="log_aa_will_accept">✔ Android Auto примет %1$s</string>
+    <string name="banner_was_not_installed_details">✖  %1$s не установлен\nУстановка отменена или отклонена — см. детали.</string>
+    <string name="log_nothing_installed_old_record">✖ ничего не установлено — у %1$s осталась старая запись установки (installer=%2$s)</string>
+    <string name="banner_split_installed_no_mark">✔  %1$s установлен, но без метки Google Play\nAndroid Auto покажет его только при включённых «Неизвестных источниках» для разработчиков, и не покажет приложения Car App Library.</string>
+    <string name="log_split_installed_no_mark">Установлено из разделённого XAPK без метки Play (installer=%1$s, initiating=com.android.shell). Способ с полной меткой (создание сессии от Google Play через root) не использовался или не сработал. Android Auto не покажет эту установку.</string>
+    <string name="log_installed_without_mark">✖ установлено без метки Play (initiator=%1$s, installer=%2$s)</string>
+    <string name="third_party_installer_generic">сторонний установщик</string>
+    <string name="third_party_installer_your">используемый установщик</string>
+    <string name="log_third_party_installer_hint">Установку выполнил %1$s, а не системный установщик пакетов, поэтому метка Play не сохранилась. Отключите %2$s как установщик по умолчанию (в его настройках или Настройки → Приложения → %2$s → Открывать по умолчанию → Сбросить) и нажмите «Установить» снова.</string>
+    <string name="banner_installed_without_mark">✖  Установлено, но без метки Google Play\nAndroid Auto не примет приложение — см. детали.</string>
+    <string name="log_start_shizuku_retry">Запустите Shizuku и нажмите «Установить» ещё раз: на этом телефоне установщик нужно запускать от shell.</string>
+    <string name="banner_pkg_not_installed">✖  %1$s не установлен</string>
+</resources>

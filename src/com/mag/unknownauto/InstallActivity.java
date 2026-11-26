@@ -1,6 +1,7 @@
 package com.mag.unknownauto;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -36,6 +37,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -105,7 +107,9 @@ public final class InstallActivity extends Activity {
     private TextView log;
     private TextView banner;        // big, prominent success/failure line
     private ScrollView scroll;
+    private Button loadButton;      // "Load APK or XAPK…"
     private Button installButton;   // "Install <app> for Android Auto" (enabled only when staged)
+    private Button mergeButton;     // "Merge into 1 APK (re-signs)" for split XAPK without root
     private String targetPackage;   // package name parsed from the staged APK
     private String stagedLabel;     // app label of the staged APK
     private File staged;            // cacheDir/install.apk
@@ -123,6 +127,8 @@ public final class InstallActivity extends Activity {
     private final java.util.concurrent.ExecutorService loader =
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private boolean splitInstall;   // this install is a split XAPK's session (no Play mark)
+    private volatile boolean knownHasRoot; // cached root availability for split UI
+    private volatile boolean merging;      // true while SplitMerger is running on a worker thread
 
     /**
      * Remembered per phone: whether the installer keeps the Play mark when the shell
@@ -147,9 +153,9 @@ public final class InstallActivity extends Activity {
         super.onCreate(state);
         buildUi();
         print(deviceLine());
-        if (Root.binaryPresent()) {
-            print("Root (su) detected — a multi-APK XAPK installs with the full Play mark "
-                    + "through it.");
+        knownHasRoot = Root.binaryPresent();
+        if (knownHasRoot) {
+            print(getString(R.string.log_root_detected));
         }
         try {
             Shizuku.addBinderReceivedListenerSticky(binderListener);
@@ -175,8 +181,7 @@ public final class InstallActivity extends Activity {
 
     private void afterLoad(Intent it, File src, boolean ok) {
         if (src == null) {
-            print("No APK loaded yet. Tap “Load APK or XAPK…” to choose one, "
-                    + "or open an .apk or .xapk with UnknownAuto.", Color.rgb(0xB0, 0x60, 0x00));
+            print(getString(R.string.log_no_apk_loaded), Color.rgb(0xB0, 0x60, 0x00));
             return;
         }
         if (!ok) {
@@ -187,13 +192,13 @@ public final class InstallActivity extends Activity {
         // name com.android.vending is honoured.
         if (it != null && it.getBooleanExtra("stageonly", false)) {
             if (isSplit()) {
-                print("stageonly works for a single APK only.", Color.RED);
+                print(getString(R.string.log_stageonly_single_only), Color.RED);
                 return;
             }
             grantToInstallers(ApkProvider.uriFor());
-            print("\nStaged and granted to the package installer.");
+            print(getString(R.string.log_stageonly_done));
             print("content://" + ApkProvider.AUTHORITY + "/" + ApkProvider.NAME);
-            print("The shell can now launch the installer against that URI.");
+            print(getString(R.string.log_stageonly_hint));
             return;
         }
         // Loaded only — the user taps “Install” to install it. (No auto-install on open.)
@@ -204,8 +209,8 @@ public final class InstallActivity extends Activity {
     }
 
     private String readyLine() {
-        return "Ready. Tap “Install” to install " + stagedLabel
-                + (isSplit() ? "." : " for Android Auto.");
+        return getString(isSplit() ? R.string.log_ready_split : R.string.log_ready_single,
+                stagedLabel);
     }
 
     /** Phone, Android version and installer version: what a bug report needs first. */
@@ -213,7 +218,7 @@ public final class InstallActivity extends Activity {
         ComponentName sys = systemInstallerActivity();
         String pi;
         if (sys == null) {
-            pi = "none found";
+            pi = getString(R.string.device_installer_none);
         } else {
             try {
                 pi = getPackageManager().getPackageInfo(sys.getPackageName(), 0).versionName;
@@ -223,8 +228,8 @@ public final class InstallActivity extends Activity {
             pi = (GOOGLE_INSTALLER.equals(sys.getPackageName()) ? "" : sys.getPackageName() + " ")
                     + pi;
         }
-        return Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE
-                + " (SDK " + Build.VERSION.SDK_INT + "), package installer " + pi + "\n";
+        return getString(R.string.device_line_fmt, Build.MANUFACTURER, Build.MODEL,
+                Build.VERSION.RELEASE, Build.VERSION.SDK_INT, pi);
     }
 
     /**
@@ -287,7 +292,7 @@ public final class InstallActivity extends Activity {
             if (f.isFile()) {
                 return f;
             }
-            print("apk path not found: " + path, Color.RED);
+            print(getString(R.string.log_apk_path_missing, path), Color.RED);
         }
         if (it != null && it.getData() != null) {
             File f = copyUri(it.getData());
@@ -313,7 +318,7 @@ public final class InstallActivity extends Activity {
             copy(in, os);
             return out;
         } catch (Exception e) {
-            print("Could not read the APK: " + e.getMessage(), Color.RED);
+            print(getString(R.string.log_read_apk_error, String.valueOf(e.getMessage())), Color.RED);
             return null;
         }
     }
@@ -322,7 +327,7 @@ public final class InstallActivity extends Activity {
 
     /** Loads an APK or an XAPK (told apart by content, not by name). */
     private boolean stage(File src) {
-        print("Loading…");
+        print(getString(R.string.log_loading));
         bundle = null;
         Xapk.deleteTree(new File(getCacheDir(), BUNDLE_DIR));
         if (Xapk.isBundle(src)) {
@@ -340,30 +345,30 @@ public final class InstallActivity extends Activity {
     private boolean stageBundle(File src) {
         Xapk x;
         try {
-            x = Xapk.extract(src, new File(getCacheDir(), BUNDLE_DIR));
+            x = Xapk.extract(this, src, new File(getCacheDir(), BUNDLE_DIR));
         } catch (Exception e) {
-            print("Could not read the XAPK: " + e.getMessage(), Color.RED);
+            print(getString(R.string.log_read_xapk_error, String.valueOf(e.getMessage())), Color.RED);
             clearStaged();
             return false;
         }
         if (src.equals(new File(getCacheDir(), INCOMING))) {
             src.delete(); // its contents are unpacked; don't keep the XAPK twice
         }
-        print("XAPK: " + x.describe());
+        print(getString(R.string.log_xapk_summary, x.describe(this)));
         boolean split = x.apks.size() > 1;
         if (!stageApk(x.base, !split)) {
             return false;
         }
         if (x.packageName != null && !x.packageName.isEmpty()
                 && !x.packageName.equals(targetPackage)) {
-            print("✖ manifest.json names " + x.packageName + " but the base APK is "
-                    + targetPackage + ".", Color.RED);
+            print(getString(R.string.log_xapk_pkg_mismatch, x.packageName, targetPackage),
+                    Color.RED);
             clearStaged();
             return false;
         }
         for (int i = x.obbs.size() - 1; i >= 0; i--) {
             if (!x.obbs.get(i).pkg.equals(targetPackage)) {
-                print("Ignoring an OBB for another app: " + x.obbs.get(i).pkg,
+                print(getString(R.string.log_xapk_ignoring_obb, x.obbs.get(i).pkg),
                         Color.rgb(0xB0, 0x60, 0x00));
                 x.obbs.remove(i);
             }
@@ -373,13 +378,25 @@ public final class InstallActivity extends Activity {
         }
         bundle = split || !x.obbs.isEmpty() ? x : null;
         if (split) {
-            print("This XAPK is split into " + x.apks.size() + " APKs. A rooted phone installs "
-                    + "them with the full Google Play mark (the session is created under Google "
-                    + "Play as root); without root Android's installer gives the mark to a single "
-                    + "APK only, so they install together without it.", Color.rgb(0xB0, 0x60, 0x00));
+            print(getString(R.string.log_xapk_split_notice, x.apks.size()),
+                    Color.rgb(0xB0, 0x60, 0x00));
+            if (Root.binaryPresent()) {
+                probeRootAsync();
+            } else {
+                knownHasRoot = false;
+            }
         }
         updateInstallButton();
         return true;
+    }
+
+    /** Refreshes {@link #knownHasRoot} asynchronously when su exists on the device. */
+    private void probeRootAsync() {
+        new Thread(() -> {
+            String out = Root.run("echo UA_ROOT_$(id -u)");
+            knownHasRoot = out != null && out.contains("UA_ROOT_0");
+            updateInstallButton();
+        }).start();
     }
 
     /** True if the loaded app is a split XAPK (installed by session, without the mark). */
@@ -398,7 +415,8 @@ public final class InstallActivity extends Activity {
                  OutputStream os = new FileOutputStream(staged)) {
                 copy(in, os);
             } catch (Exception e) {
-                print("Could not stage the APK: " + e.getMessage(), Color.RED);
+                print(getString(R.string.log_stage_apk_error, String.valueOf(e.getMessage())),
+                        Color.RED);
                 clearStaged();
                 return false;
             }
@@ -408,7 +426,7 @@ public final class InstallActivity extends Activity {
         PackageInfo pi = getPackageManager().getPackageArchiveInfo(staged.getAbsolutePath(),
                 signingFlag());
         if (pi == null) {
-            print("Not a valid APK: " + src, Color.RED);
+            print(getString(R.string.log_invalid_apk, String.valueOf(src)), Color.RED);
             clearStaged();
             return false;
         }
@@ -425,8 +443,8 @@ public final class InstallActivity extends Activity {
         } catch (Throwable ignore) {
             // keep the package name as the label
         }
-        print("Loaded " + stagedLabel + " (" + targetPackage + "), v" + pi.versionName
-                + ", " + (staged.length() / 1024) + " kB");
+        print(getString(R.string.log_loaded_apk, stagedLabel, targetPackage,
+                String.valueOf(pi.versionName), staged.length() / 1024));
         return true;
     }
 
@@ -436,8 +454,7 @@ public final class InstallActivity extends Activity {
         if (getPackageManager().canRequestPackageInstalls()) {
             return true;
         }
-        print("UnknownAuto needs the \"Install unknown apps\" permission. "
-                + "Opening settings — allow it, then reopen UnknownAuto.", Color.rgb(0xB0, 0x60, 0x00));
+        print(getString(R.string.log_need_install_perm), Color.rgb(0xB0, 0x60, 0x00));
         startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:" + getPackageName())));
         return false;
@@ -458,18 +475,17 @@ public final class InstallActivity extends Activity {
             return true;
         }
         String label = labelFor(targetPackage);
-        print("Already installed: v" + old.versionName + " (installer "
-                + installerOf(targetPackage) + ")");
+        print(getString(R.string.log_already_installed,
+                String.valueOf(old.versionName), String.valueOf(installerOf(targetPackage))));
         if (versionCode(old) > versionCode(stagedInfo)) {
-            showBanner("✖  A newer " + label + " (v" + old.versionName + ") is installed\n"
-                    + "Uninstall it first, then install this one.", Color.RED);
-            print("✖ Android does not install an older version over a newer one.", Color.RED);
+            showBanner(getString(R.string.banner_downgrade, label, String.valueOf(old.versionName)),
+                    Color.RED);
+            print(getString(R.string.log_downgrade), Color.RED);
             return false;
         }
         if (!sameSigner(stagedInfo, old)) {
-            showBanner("✖  The installed " + label + " is signed with another key\n"
-                    + "Uninstall it first (its data is lost), then install.", Color.RED);
-            print("✖ Android only updates an app with an APK signed by the same key.", Color.RED);
+            showBanner(getString(R.string.banner_wrong_key, label), Color.RED);
+            print(getString(R.string.log_wrong_key), Color.RED);
             return false;
         }
         return true;
@@ -553,9 +569,10 @@ public final class InstallActivity extends Activity {
                 installStartedAt = System.currentTimeMillis();
             }
             startActivityForResult(in, REQ_INSTALL);
-            print("Tap “Install” on the phone…");
+            print(getString(R.string.log_tap_install));
         } catch (Exception e) {
-            print("No system installer handled the request: " + e.getMessage(), Color.RED);
+            print(getString(R.string.log_no_installer_handled, String.valueOf(e.getMessage())),
+                    Color.RED);
         }
     }
 
@@ -591,11 +608,10 @@ public final class InstallActivity extends Activity {
         ComponentName sys = systemInstallerActivity();
         String pick = sys == null ? null : sys.getPackageName();
         if (pick == null) {
-            print(names + " is the only APK installer on this phone; its installs can't get "
-                    + "the Play mark.", Color.rgb(0xB0, 0x60, 0x00));
+            print(getString(R.string.log_only_third_party_installer, names.toString()),
+                    Color.rgb(0xB0, 0x60, 0x00));
         } else {
-            print(names + " also installs APKs on this phone; using the system installer ("
-                    + pick + ") instead, since only it can give the Play mark.");
+            print(getString(R.string.log_using_system_installer, names.toString(), pick));
         }
         return pick;
     }
@@ -681,13 +697,12 @@ public final class InstallActivity extends Activity {
             } else {
                 // Binder not connected yet. Wait for it (sticky listener calls shizukuProceed).
                 awaitingBinder = true;
-                print("Connecting to Shizuku… if nothing happens, start Shizuku "
-                        + "(Developer options → Wireless debugging, then Shizuku → Start).",
-                        Color.rgb(0xB0, 0x60, 0x00));
+                print(getString(R.string.log_shizuku_connecting), Color.rgb(0xB0, 0x60, 0x00));
             }
             return true; // took over; do not fall back to the app path
         } catch (Throwable t) {
-            print("Shizuku unavailable: " + t.getMessage(), Color.rgb(0xB0, 0x60, 0x00));
+            print(getString(R.string.log_shizuku_unavailable, String.valueOf(t.getMessage())),
+                    Color.rgb(0xB0, 0x60, 0x00));
             return false;
         }
     }
@@ -705,18 +720,18 @@ public final class InstallActivity extends Activity {
     private void shizukuProceed() {
         try {
             if (Shizuku.isPreV11()) {
-                print("Shizuku is too old (pre-v11); update it.", Color.rgb(0xB0, 0x60, 0x00));
+                print(getString(R.string.log_shizuku_old), Color.rgb(0xB0, 0x60, 0x00));
                 return;
             }
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                 Shizuku.addRequestPermissionResultListener(permListener);
                 Shizuku.requestPermission(REQ_SHIZUKU);
-                print("Grant UnknownAuto the Shizuku permission; it will then install.");
+                print(getString(R.string.log_shizuku_request_perm));
                 return;
             }
             runViaShizuku();
         } catch (Throwable t) {
-            print("Shizuku error: " + t.getMessage(), Color.RED);
+            print(getString(R.string.log_shizuku_error, String.valueOf(t.getMessage())), Color.RED);
         }
     }
 
@@ -731,7 +746,7 @@ public final class InstallActivity extends Activity {
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
                 runViaShizuku();
             } else {
-                print("Shizuku permission denied.", Color.RED);
+                print(getString(R.string.log_shizuku_perm_denied), Color.RED);
             }
         }
     };
@@ -749,14 +764,13 @@ public final class InstallActivity extends Activity {
         }
         ComponentName target = systemInstallerActivity();
         if (target == null) {
-            print("No system package installer takes APK installs on this phone.",
-                    Color.rgb(0xB0, 0x60, 0x00));
+            print(getString(R.string.log_no_system_installer), Color.rgb(0xB0, 0x60, 0x00));
             shellLaunchFailed();
             return;
         }
         grantToInstallers(ApkProvider.uriFor());
-        print("asking Shizuku to run the installer (" + target.getPackageName() + ") as shell…");
-        print("tap Update / Install if it asks (and “Install anyway” if Play Protect asks)…");
+        print(getString(R.string.log_shizuku_launching, target.getPackageName()));
+        print(getString(R.string.log_shizuku_tap_hint));
         verifyPending = true;
         sawPause = false;
         viaShell = true;
@@ -769,9 +783,10 @@ public final class InstallActivity extends Activity {
             final IBinder self = getWindow().getAttributes().token; // this activity's token
             withShell(s -> s.startForResult(in, self, REQ_INSTALL), out -> {
                 if ("ok".equals(out)) {
-                    print("Installer launched as shell.");
+                    print(getString(R.string.log_installer_launched_shell));
                 } else {
-                    print("Installer launch failed: " + out, Color.RED);
+                    print(getString(R.string.log_installer_launch_failed, String.valueOf(out)),
+                            Color.RED);
                     shellLaunchFailed();
                 }
             });
@@ -779,10 +794,11 @@ public final class InstallActivity extends Activity {
         }
         shell(installerCommand(target), out -> {
             if (out == null || out.contains("Error") || out.contains("[exit ")) {
-                print("Installer launch failed: " + out, Color.RED);
+                print(getString(R.string.log_installer_launch_failed, String.valueOf(out)),
+                        Color.RED);
                 shellLaunchFailed();
             } else {
-                print("Installer launched as shell.");
+                print(getString(R.string.log_installer_launched_shell));
             }
         });
     }
@@ -799,7 +815,7 @@ public final class InstallActivity extends Activity {
             return;
         }
         retried = true;
-        print("Trying the installer the normal way…", Color.rgb(0xB0, 0x60, 0x00));
+        print(getString(R.string.log_trying_normal_way), Color.rgb(0xB0, 0x60, 0x00));
         if (ensureInstallPermission()) {
             launchInstaller();
         }
@@ -854,7 +870,8 @@ public final class InstallActivity extends Activity {
         try {
             Shizuku.bindUserService(args, conn);
         } catch (Throwable t) {
-            print("Shizuku bind failed: " + t.getMessage(), Color.RED);
+            print(getString(R.string.log_shizuku_bind_failed, String.valueOf(t.getMessage())),
+                    Color.RED);
         }
     }
 
@@ -880,12 +897,9 @@ public final class InstallActivity extends Activity {
         }
         retried = true;
         installedBefore = now.lastUpdateTime;
-        print("The installer dropped the Play mark when started "
-                + (viaShell ? "as shell" : "by UnknownAuto")
-                + ". Some Android builds keep it only the other way; trying that once…",
+        print(getString(viaShell ? R.string.log_dropped_mark_shell : R.string.log_dropped_mark_app),
                 Color.rgb(0xB0, 0x60, 0x00));
-        showBanner("…  One more step\nConfirm the update once more.",
-                Color.rgb(0xB0, 0x60, 0x00));
+        showBanner(getString(R.string.banner_one_more_step), Color.rgb(0xB0, 0x60, 0x00));
         if (!viaShell) {
             runViaShizuku();
         } else if (ensureInstallPermission()) {
@@ -905,7 +919,7 @@ public final class InstallActivity extends Activity {
      */
     private void printInstallerLog() {
         if (!shizukuReady()) {
-            print("(Start Shizuku to see the installer's own reason here.)");
+            print(getString(R.string.log_start_shizuku_for_log));
             return;
         }
         String since = new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
@@ -915,7 +929,7 @@ public final class InstallActivity extends Activity {
                 + "|INSTALL_FAILED)";
         shell(new String[]{"/system/bin/sh", "-c", "logcat -d -t '" + since + "' | grep -E '"
                 + pattern + "'"}, out -> {
-            print("\ninstaller log:");
+            print(getString(R.string.log_installer_log_header));
             String[] lines = out == null ? new String[0] : out.trim().split("\n");
             int from = Math.max(0, lines.length - 80); // the outcome of both tries, if retried
             for (int i = from; i < lines.length; i++) {
@@ -925,7 +939,7 @@ public final class InstallActivity extends Activity {
                 }
             }
             if (lines.length == 0 || lines[0].isEmpty() || lines[0].startsWith("[exit ")) {
-                print("(nothing logged by the installer)");
+                print(getString(R.string.log_installer_log_empty));
             }
         });
     }
@@ -996,7 +1010,7 @@ public final class InstallActivity extends Activity {
         viaShell = false;
         verifyPending = false; // these paths verify when they return, not via onResume
         installStartedAt = System.currentTimeMillis();
-        print("Installing " + bundle.apks.size() + " APKs…");
+        print(getString(R.string.log_installing_apks, bundle.apks.size()));
         new Thread(this::doSplitInstall).start();
     }
 
@@ -1006,26 +1020,129 @@ public final class InstallActivity extends Activity {
         final String probe = Root.run("echo UA_ROOT_$(id -u)");
         if (probe == null || !probe.contains("UA_ROOT_0")) {
             final boolean denied = probe != null && probe.contains("UA_ROOT_");
+            knownHasRoot = false;
             runOnUiThread(() -> {
-                print(denied ? "Root was denied — installing without the Play mark."
-                             : "No root on this phone — installing without the Play mark.",
+                updateInstallButton();
+                print(getString(denied ? R.string.log_root_denied_plain : R.string.log_no_root_plain),
                         Color.rgb(0xB0, 0x60, 0x00));
-                installSplits();
+                showSplitNoRootDialog();
             });
             return;
         }
+        knownHasRoot = true;
+        updateInstallButton();
         final int vuid = vendingUid();
         if (vuid > 0) {
-            runOnUiThread(() -> print("Installing as root, under Google Play…"));
+            runOnUiThread(() -> print(getString(R.string.log_installing_root_play)));
             final String out = Root.run(fullMarkScript(apks, vuid));
             runOnUiThread(() -> afterFullMark(apks, out));
         } else {
             runOnUiThread(() -> {
-                print("Google Play isn't installed; installing as root with the Play installer "
-                        + "name only.", Color.rgb(0xB0, 0x60, 0x00));
+                print(getString(R.string.log_no_play_root_name_only), Color.rgb(0xB0, 0x60, 0x00));
                 installSplitsRootPlain(apks);
             });
         }
+    }
+
+    /** Shows an explicit non-root choice: merge into 1 re-signed APK or install without Play mark. */
+    private void showSplitNoRootDialog() {
+        if (isFinishing() || isDestroyed() || bundle == null) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.dialog_split_noroot_title)
+                .setMessage(R.string.dialog_split_noroot_body)
+                .setPositiveButton(R.string.action_merge_re_sign,
+                        (d, w) -> confirmAndStartMerge())
+                .setNeutralButton(R.string.action_install_without_play_mark,
+                        (d, w) -> installSplits())
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    /** Confirms local re-signing consequences before merging splits into a single APK. */
+    private void confirmAndStartMerge() {
+        if (isFinishing() || isDestroyed() || bundle == null
+                || bundle.apks.size() < 2 || merging) {
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.dialog_merge_warn_title)
+                .setMessage(R.string.dialog_merge_warn_body)
+                .setPositiveButton(R.string.action_merge_confirm,
+                        (d, w) -> startMergeAndInstall())
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    /** Merges unpacked split APKs offline into one locally signed APK and launches Play-marked install. */
+    private void startMergeAndInstall() {
+        if (bundle == null || bundle.apks.size() < 2 || merging) {
+            return;
+        }
+        final List<File> apks = new ArrayList<>(bundle.apks);
+        final boolean hasObbs = !bundle.obbs.isEmpty();
+        final int minSdk = (stagedInfo != null && stagedInfo.applicationInfo != null)
+                ? stagedInfo.applicationInfo.minSdkVersion : 26;
+        merging = true;
+        banner.setVisibility(View.GONE);
+        updateInstallButton();
+        print(getString(R.string.log_merging_splits, apks.size()));
+        if (hasObbs) {
+            print(getString(R.string.log_merge_obb_warning), Color.rgb(0xB0, 0x60, 0x00));
+        }
+        new Thread(() -> {
+            File mergedOut = new File(getCacheDir(), ApkProvider.NAME);
+            File tmpOut = new File(getCacheDir(), "merged.tmp.apk");
+            try {
+                SplitMerger.SignerKey key = SplitMerger.loadOrCreateDeviceKey();
+                SplitMerger.mergeToSingleApk(apks, tmpOut, key, minSdk);
+                if (mergedOut.exists() && !mergedOut.delete()) {
+                    throw new IOException("Cannot replace " + mergedOut.getName());
+                }
+                if (!tmpOut.renameTo(mergedOut)) {
+                    throw new IOException("Cannot move merged APK to " + mergedOut.getName());
+                }
+                runOnUiThread(() -> onMergeSuccess(mergedOut));
+            } catch (Throwable t) {
+                tmpOut.delete();
+                runOnUiThread(() -> onMergeFailed(t));
+            }
+        }).start();
+    }
+
+    private void onMergeSuccess(File mergedOut) {
+        merging = false;
+        bundle = null;
+        splitInstall = false;
+        Xapk.deleteTree(new File(getCacheDir(), BUNDLE_DIR));
+        print(getString(R.string.log_merge_done), Color.rgb(0x1B, 0x7A, 0x1B));
+        if (!stageApk(mergedOut, false)) {
+            updateInstallButton();
+            return;
+        }
+        updateInstallButton();
+        print(readyLine());
+        retried = false;
+        if (!preflight()) {
+            return;
+        }
+        if (prefs().getBoolean(SHELL_KEEPS_MARK, true) && tryShizukuInstall()) {
+            return;
+        }
+        if (ensureInstallPermission()) {
+            launchInstaller();
+        }
+    }
+
+    private void onMergeFailed(Throwable t) {
+        merging = false;
+        updateInstallButton();
+        String label = stagedLabel != null ? stagedLabel
+                : (targetPackage != null ? targetPackage : "APK");
+        String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+        showBanner(getString(R.string.banner_merge_failed, label), Color.RED);
+        print(getString(R.string.log_merge_failed, msg), Color.RED);
     }
 
     /** uid of the Google Play app, or -1 if it isn't installed. */
@@ -1063,24 +1180,25 @@ public final class InstallActivity extends Activity {
     /** Result of the full-mark attempt: success -> verify; failure -> installer-name-only root. */
     private void afterFullMark(List<File> apks, String out) {
         if (out == null || !out.contains("UA_ROOT_0")) {
-            print("Root was denied — installing without the Play mark.", Color.rgb(0xB0, 0x60, 0x00));
-            installSplits();
+            knownHasRoot = false;
+            updateInstallButton();
+            print(getString(R.string.log_root_denied_plain), Color.rgb(0xB0, 0x60, 0x00));
+            showSplitNoRootDialog();
             return;
         }
         if (out.contains("UA_OK")) {
-            print("Installed as root, under Google Play.");
+            print(getString(R.string.log_installed_root_play));
             verify();
             return;
         }
-        print("The full Play mark didn't go through; installing as root with the Play installer "
-                + "name only.", Color.rgb(0xB0, 0x60, 0x00));
+        print(getString(R.string.log_full_mark_fallback), Color.rgb(0xB0, 0x60, 0x00));
         printPmLines(out);
         installSplitsRootPlain(apks);
     }
 
     /** Fallback: install the splits as root with {@code pm install -i vending} (installer only). */
     private void installSplitsRootPlain(List<File> apks) {
-        print("Installing " + apks.size() + " APKs as root…");
+        print(getString(R.string.log_installing_apks_root, apks.size()));
         new Thread(() -> {
             final String out = Root.run(rootInstallScript(apks));
             runOnUiThread(() -> afterRootInstall(apks, out));
@@ -1124,24 +1242,19 @@ public final class InstallActivity extends Activity {
     /** Handles the root install's output: no root -> fall back; else verify the result. */
     private void afterRootInstall(List<File> apks, String out) {
         if (out == null || !out.contains("UA_ROOT_0")) {
-            if (out != null && out.contains("UA_ROOT_")) {
-                print("Root was denied — installing the ordinary way (no Play mark).",
-                        Color.rgb(0xB0, 0x60, 0x00));
-            } else {
-                print("No root on this phone — installing the ordinary way (no Play mark).",
-                        Color.rgb(0xB0, 0x60, 0x00));
-            }
+            boolean denied = out != null && out.contains("UA_ROOT_");
+            print(getString(denied ? R.string.log_root_denied_ordinary
+                    : R.string.log_no_root_ordinary), Color.rgb(0xB0, 0x60, 0x00));
             installSplits(); // app's own PackageInstaller session; shows Android's prompt
             return;
         }
         if (out.contains("UA_OK")) {
-            print("Installed " + apks.size() + " APKs as root.");
+            print(getString(R.string.log_installed_apks_root, apks.size()));
             verify();
             return;
         }
-        showBanner("✖  " + stagedLabel + " was not installed\n"
-                + "The root install failed — see details.", Color.RED);
-        print("✖ root install failed:", Color.RED);
+        showBanner(getString(R.string.banner_root_install_failed, stagedLabel), Color.RED);
+        print(getString(R.string.log_root_install_failed), Color.RED);
         for (String line : out.split("\n")) {
             String l = line.trim();
             if (l.isEmpty() || l.startsWith("UA_")) {
@@ -1160,7 +1273,7 @@ public final class InstallActivity extends Activity {
      * can't carry the Google Play mark; verify() says so.
      */
     private void installSplits() {
-        if (!ensureInstallPermission()) {
+        if (bundle == null || !ensureInstallPermission()) {
             return;
         }
         final List<File> apks = new ArrayList<>(bundle.apks);
@@ -1175,7 +1288,7 @@ public final class InstallActivity extends Activity {
         viaShell = false;
         verifyPending = false; // the session reports its own result
         installStartedAt = System.currentTimeMillis();
-        print("Writing " + apks.size() + " APKs into one install…");
+        print(getString(R.string.log_writing_session, apks.size()));
         new Thread(() -> {
             PackageInstaller installer = getPackageManager().getPackageInstaller();
             int id = -1;
@@ -1200,7 +1313,7 @@ public final class InstallActivity extends Activity {
                     }
                     session.commit(sender);
                 }
-                runOnUiThread(() -> print("Tap “Install” on the phone…"));
+                runOnUiThread(() -> print(getString(R.string.log_tap_install)));
             } catch (Exception e) {
                 if (id >= 0) {
                     try {
@@ -1211,9 +1324,9 @@ public final class InstallActivity extends Activity {
                 }
                 final String why = String.valueOf(e.getMessage());
                 runOnUiThread(() -> {
-                    showBanner("✖  " + stagedLabel + " was not installed\n"
-                            + "Its APKs could not be handed to Android — see details.", Color.RED);
-                    print("Could not write the install: " + why, Color.RED);
+                    showBanner(getString(R.string.banner_session_write_failed, stagedLabel),
+                            Color.RED);
+                    print(getString(R.string.log_session_write_failed, why), Color.RED);
                 });
             }
         }).start();
@@ -1233,36 +1346,38 @@ public final class InstallActivity extends Activity {
                 try {
                     startActivity(confirm);
                 } catch (Exception e) {
-                    print("Could not open the install prompt: " + e.getMessage(), Color.RED);
+                    print(getString(R.string.log_session_prompt_failed,
+                            String.valueOf(e.getMessage())), Color.RED);
                 }
             }
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
-            print("Installed.");
+            print(getString(R.string.log_installed));
             verify();
             return;
         }
         String msg = data.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
         boolean cancelled = status == PackageInstaller.STATUS_FAILURE_ABORTED;
-        showBanner("✖  " + stagedLabel + " was not installed\n"
-                + (cancelled ? "The install was cancelled." : "Android refused it — see details."),
-                Color.RED);
-        print("✖ install " + statusName(status) + (msg != null ? ": " + msg : ""), Color.RED);
+        showBanner(getString(cancelled ? R.string.banner_not_installed_cancelled
+                : R.string.banner_not_installed_refused, stagedLabel), Color.RED);
+        String st = statusName(status);
+        print(msg != null ? getString(R.string.log_install_status_msg, st, msg)
+                : getString(R.string.log_install_status, st), Color.RED);
         if (!cancelled) {
             printInstallerLog();
         }
     }
 
-    private static String statusName(int status) {
+    private String statusName(int status) {
         switch (status) {
-            case PackageInstaller.STATUS_FAILURE_ABORTED: return "cancelled";
-            case PackageInstaller.STATUS_FAILURE_BLOCKED: return "blocked";
-            case PackageInstaller.STATUS_FAILURE_CONFLICT: return "conflicts with an installed app";
-            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: return "incompatible with this phone";
-            case PackageInstaller.STATUS_FAILURE_INVALID: return "invalid";
-            case PackageInstaller.STATUS_FAILURE_STORAGE: return "out of storage";
-            default: return "failed";
+            case PackageInstaller.STATUS_FAILURE_ABORTED: return getString(R.string.status_cancelled);
+            case PackageInstaller.STATUS_FAILURE_BLOCKED: return getString(R.string.status_blocked);
+            case PackageInstaller.STATUS_FAILURE_CONFLICT: return getString(R.string.status_conflict);
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE: return getString(R.string.status_incompatible);
+            case PackageInstaller.STATUS_FAILURE_INVALID: return getString(R.string.status_invalid);
+            case PackageInstaller.STATUS_FAILURE_STORAGE: return getString(R.string.status_storage);
+            default: return getString(R.string.status_failed);
         }
     }
 
@@ -1279,8 +1394,8 @@ public final class InstallActivity extends Activity {
         }
         final List<Xapk.Obb> obbs = new ArrayList<>(bundle.obbs);
         final File root = new File(Environment.getExternalStorageDirectory(), "Android/obb");
-        print("Copying " + obbs.size() + " OBB file" + (obbs.size() > 1 ? "s" : "")
-                + " to " + root + "/" + targetPackage + "…");
+        print(getResources().getQuantityString(R.plurals.log_copying_obbs,
+                obbs.size(), obbs.size(), root.getPath(), targetPackage));
         new Thread(() -> {
             final List<Xapk.Obb> left = new ArrayList<>();
             for (Xapk.Obb o : obbs) {
@@ -1290,7 +1405,7 @@ public final class InstallActivity extends Activity {
             }
             runOnUiThread(() -> {
                 if (left.isEmpty()) {
-                    print("OBB files copied.", Color.rgb(0x1B, 0x7A, 0x1B));
+                    print(getString(R.string.log_obbs_copied), Color.rgb(0x1B, 0x7A, 0x1B));
                 } else {
                     copyObbsPrivileged(left, root);
                 }
@@ -1305,12 +1420,11 @@ public final class InstallActivity extends Activity {
             final boolean ok = out != null && out.contains("UA_ROOT_0") && out.contains("UA_OBB_OK");
             runOnUiThread(() -> {
                 if (ok) {
-                    print("OBB files copied (as root).", Color.rgb(0x1B, 0x7A, 0x1B));
+                    print(getString(R.string.log_obbs_copied_root), Color.rgb(0x1B, 0x7A, 0x1B));
                 } else if (shizukuReady()) {
                     copyObbsAsShell(obbs, root);
                 } else {
-                    print("✖ Android didn't let UnknownAuto write the OBB files. Grant root or "
-                            + "start Shizuku, then load the XAPK and install it again.", Color.RED);
+                    print(getString(R.string.log_obbs_denied), Color.RED);
                 }
             });
         }).start();
@@ -1372,10 +1486,10 @@ public final class InstallActivity extends Activity {
             return failed.length() == 0 ? "ok" : failed.toString();
         }, out -> {
             if ("ok".equals(out)) {
-                print("OBB files copied (through Shizuku).", Color.rgb(0x1B, 0x7A, 0x1B));
+                print(getString(R.string.log_obbs_copied_shizuku), Color.rgb(0x1B, 0x7A, 0x1B));
             } else {
-                print("✖ Could not copy the OBB files:" + (out != null ? out : " Shizuku failed"),
-                        Color.RED);
+                String reason = out != null ? out : getString(R.string.log_shizuku_failed_short);
+                print(getString(R.string.log_obbs_copy_failed, reason), Color.RED);
             }
         });
     }
@@ -1385,10 +1499,10 @@ public final class InstallActivity extends Activity {
     /** Downloads the latest official Shizuku APK and opens the installer for it. */
     private void installShizuku() {
         if (isShizukuInstalled()) {
-            print("Shizuku is already installed.");
+            print(getString(R.string.log_shizuku_already_installed));
             return;
         }
-        print("Downloading the latest Shizuku…");
+        print(getString(R.string.log_downloading_shizuku));
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1398,13 +1512,14 @@ public final class InstallActivity extends Activity {
                     httpDownload(url, out);
                     final long kb = out.length() / 1024;
                     runOnUiThread(() -> {
-                        print("Downloaded Shizuku (" + kb + " kB).");
+                        print(getString(R.string.log_downloaded_shizuku, kb));
                         firePlainInstall(ApkProvider.SHIZUKU);
                     });
                 } catch (final Throwable t) {
                     runOnUiThread(() -> {
-                        print("Could not download Shizuku: " + t.getMessage(), Color.RED);
-                        print("Opening the Shizuku page — install it, then reopen UnknownAuto.");
+                        print(getString(R.string.log_download_shizuku_failed,
+                                String.valueOf(t.getMessage())), Color.RED);
+                        print(getString(R.string.log_opening_shizuku_page));
                         openShizukuStore();
                     });
                 }
@@ -1421,7 +1536,7 @@ public final class InstallActivity extends Activity {
                 return a.getString("browser_download_url");
             }
         }
-        throw new IllegalStateException("no APK in the latest Shizuku release");
+        throw new IllegalStateException(getString(R.string.err_no_shizuku_apk));
     }
 
     private String httpGet(String url) throws Exception {
@@ -1443,7 +1558,7 @@ public final class InstallActivity extends Activity {
             c.disconnect();
         }
         if (out.length() <= 0) {
-            throw new IllegalStateException("empty download");
+            throw new IllegalStateException(getString(R.string.err_empty_download));
         }
     }
 
@@ -1470,10 +1585,10 @@ public final class InstallActivity extends Activity {
         in.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
         try {
             startActivity(in);
-            print("Tap Install to add Shizuku. Then start it (Developer options → Wireless "
-                    + "debugging, then Shizuku → Start) and reopen UnknownAuto.");
+            print(getString(R.string.log_tap_install_shizuku));
         } catch (Exception e) {
-            print("No installer handled the request: " + e.getMessage(), Color.RED);
+            print(getString(R.string.log_no_installer_handled, String.valueOf(e.getMessage())),
+                    Color.RED);
         }
     }
 
@@ -1532,9 +1647,9 @@ public final class InstallActivity extends Activity {
             return;
         }
         if (result == RESULT_OK) {
-            print("Installed.");
+            print(getString(R.string.log_installed));
         } else if (result == RESULT_FIRST_USER) {
-            print("Install failed or was cancelled.", Color.RED);
+            print(getString(R.string.log_install_failed_or_cancelled), Color.RED);
         }
         // Verification happens in onResume, once the install has settled.
     }
@@ -1547,9 +1662,8 @@ public final class InstallActivity extends Activity {
         }
         PackageInfo now = installedInfo(targetPackage);
         if (now == null) {
-            showBanner("✖  " + (stagedLabel != null ? stagedLabel : targetPackage)
-                    + " is not installed\nThe install was cancelled or refused — see details.",
-                    Color.RED);
+            showBanner(getString(R.string.banner_not_installed_details,
+                    stagedLabel != null ? stagedLabel : targetPackage), Color.RED);
             printInstallerLog();
             return;
         }
@@ -1568,59 +1682,52 @@ public final class InstallActivity extends Activity {
             boolean ok = androidAutoAccepts(initiating, installer, Build.VERSION.SDK_INT);
             String label = labelFor(targetPackage);
             if (ok) {
-                showBanner("✔  " + label + " installed\nAndroid Auto will accept it.",
+                showBanner(getString(R.string.banner_installed_ok, label),
                         Color.rgb(0x1B, 0x7A, 0x1B));
-                toast(label + " installed — Android Auto will accept it");
-                print("✔ Android Auto will accept " + targetPackage, Color.rgb(0x1B, 0x7A, 0x1B));
+                toast(getString(R.string.toast_installed_ok, label));
+                print(getString(R.string.log_aa_will_accept, targetPackage),
+                        Color.rgb(0x1B, 0x7A, 0x1B));
                 if (!splitInstall) {
                     prefs().edit().putBoolean(SHELL_KEEPS_MARK, viaShell).apply();
                 }
                 copyObbs();
             } else if (now.lastUpdateTime == installedBefore) {
                 // Nothing was installed: what we read is the old (sideload) record.
-                showBanner("✖  " + label + " was not installed\n"
-                        + "The install was cancelled or refused — see details.", Color.RED);
-                print("✖ nothing was installed — " + label + " still has its old install "
-                        + "record (installer=" + installer + ")", Color.RED);
+                showBanner(getString(R.string.banner_was_not_installed_details, label), Color.RED);
+                print(getString(R.string.log_nothing_installed_old_record, label,
+                        String.valueOf(installer)), Color.RED);
                 printInstallerLog();
             } else if (splitInstall) {
                 // Expected: a session install can't carry the mark (see installSplits).
-                showBanner("✔  " + label + " installed, without the Google Play mark\n"
-                        + "Android Auto shows it only with Unknown sources on in its developer "
-                        + "settings, and not at all if it's a Car App Library app.",
+                showBanner(getString(R.string.banner_split_installed_no_mark, label),
                         Color.rgb(0xB0, 0x60, 0x00));
-                print("Installed from a split XAPK without the Play mark (installer=" + installer
-                        + ", initiating=com.android.shell). The full-mark path (create the "
-                        + "session under Google Play as root) wasn't used or fell back. Android "
-                        + "Auto won't project this install.", Color.rgb(0xB0, 0x60, 0x00));
+                print(getString(R.string.log_split_installed_no_mark, String.valueOf(installer)),
+                        Color.rgb(0xB0, 0x60, 0x00));
                 copyObbs();
             } else {
-                print("✖ installed without the Play mark (initiator=" + initiating
-                        + ", installer=" + installer + ")", Color.RED);
+                print(getString(R.string.log_installed_without_mark,
+                        String.valueOf(initiating), String.valueOf(installer)), Color.RED);
                 String other = thirdPartyInstaller(initiating, installer);
                 if (other != null) {
-                    String app = other.isEmpty() ? "the installer app you use" : other;
-                    print("The install was done by " + (other.isEmpty()
-                            ? "another installer app" : other) + ", not by the system package "
-                            + "installer, so it can't carry the Play mark. Turn off " + app
-                            + " as the default APK installer (in its own settings, or Settings → "
-                            + "Apps → " + app + " → Set as default → Clear defaults) and tap "
-                            + "Install again.", Color.rgb(0xB0, 0x60, 0x00));
+                    String who = other.isEmpty()
+                            ? getString(R.string.third_party_installer_generic) : other;
+                    String app = other.isEmpty()
+                            ? getString(R.string.third_party_installer_your) : other;
+                    print(getString(R.string.log_third_party_installer_hint, who, app),
+                            Color.rgb(0xB0, 0x60, 0x00));
                 }
                 if (!retried && tryOtherPath(now)) {
                     return;
                 }
-                showBanner("✖  Installed, but without the Google Play mark\n"
-                        + "Android Auto won't accept it — see details.", Color.RED);
+                showBanner(getString(R.string.banner_installed_without_mark), Color.RED);
                 if (!viaShell && !shizukuReady()) {
-                    print("Start Shizuku and tap Install again: this phone needs the "
-                            + "installer started as shell.", Color.rgb(0xB0, 0x60, 0x00));
+                    print(getString(R.string.log_start_shizuku_retry), Color.rgb(0xB0, 0x60, 0x00));
                 }
                 printInstallerLog();
                 copyObbs();
             }
         } catch (PackageManager.NameNotFoundException e) {
-            showBanner("✖  " + targetPackage + " is not installed", Color.RED);
+            showBanner(getString(R.string.banner_pkg_not_installed, targetPackage), Color.RED);
         }
     }
 
@@ -1652,6 +1759,7 @@ public final class InstallActivity extends Activity {
         targetPackage = null;
         stagedLabel = null;
         bundle = null;
+        merging = false;
         updateInstallButton();
     }
 
@@ -1660,14 +1768,25 @@ public final class InstallActivity extends Activity {
             return;
         }
         runOnUiThread(() -> {
+            if (loadButton != null) {
+                loadButton.setEnabled(!merging);
+            }
             if (targetPackage != null) {
-                installButton.setEnabled(true);
+                installButton.setEnabled(!merging);
                 String name = stagedLabel != null ? stagedLabel : targetPackage;
-                installButton.setText(isSplit() ? "Install " + name + " (multi-APK)"
-                        : "Install " + name + " for Android Auto");
+                installButton.setText(getString(
+                        isSplit() ? R.string.btn_install_split : R.string.btn_install_aa, name));
             } else {
                 installButton.setEnabled(false);
-                installButton.setText("Install for Android Auto (load an APK or XAPK first)");
+                installButton.setText(R.string.btn_install_empty);
+            }
+            if (mergeButton != null) {
+                boolean offer = bundle != null
+                        && SplitMerger.shouldOfferMerge(bundle.apks.size(), knownHasRoot);
+                mergeButton.setVisibility(offer ? View.VISIBLE : View.GONE);
+                mergeButton.setEnabled(!merging);
+                mergeButton.setText(merging ? R.string.btn_merging_splits
+                        : R.string.btn_merge_splits);
             }
         });
     }
@@ -1700,12 +1819,12 @@ public final class InstallActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("UnknownAuto");
+        title.setText(R.string.app_name);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Install with Google Play attribution, so Android Auto accepts it.");
+        sub.setText(R.string.app_subtitle);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         sub.setPadding(0, dp(2), 0, dp(12));
         root.addView(sub);
@@ -1718,9 +1837,9 @@ public final class InstallActivity extends Activity {
         root.addView(banner);
 
         // 1. Load — pick an APK or XAPK and stage it; does NOT install.
-        Button load = new Button(this);
-        load.setText("Load APK or XAPK…");
-        load.setOnClickListener(new View.OnClickListener() {
+        loadButton = new Button(this);
+        loadButton.setText(R.string.btn_load_apk);
+        loadButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 Intent g = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 g.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1733,15 +1852,14 @@ public final class InstallActivity extends Activity {
                 startActivityForResult(g, REQ_PICK);
             }
         });
-        root.addView(load, buttonParams(dp(4)));
+        root.addView(loadButton, buttonParams(dp(4)));
 
         // 2. Install — installs the loaded APK; disabled until an APK is loaded.
         installButton = new Button(this);
         installButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (staged == null || targetPackage == null) {
-                    print("Nothing loaded. Tap “Load APK or XAPK…” first.",
-                            Color.rgb(0xB0, 0x60, 0x00));
+                    print(getString(R.string.log_nothing_loaded), Color.rgb(0xB0, 0x60, 0x00));
                     return;
                 }
                 banner.setVisibility(View.GONE);
@@ -1765,15 +1883,22 @@ public final class InstallActivity extends Activity {
             }
         });
         root.addView(installButton, buttonParams(dp(4)));
+
+        // 2b. Merge splits into 1 re-signed APK (shown for split XAPK without root).
+        mergeButton = new Button(this);
+        mergeButton.setText(R.string.btn_merge_splits);
+        mergeButton.setVisibility(View.GONE);
+        mergeButton.setOnClickListener(v -> confirmAndStartMerge());
+        root.addView(mergeButton, buttonParams(dp(4)));
         updateInstallButton();
 
         // Shizuku status / installer (phone-only path) — behaviour unchanged.
         Button shizuku = new Button(this);
         if (isShizukuInstalled()) {
-            shizuku.setText("Shizuku: installed");
+            shizuku.setText(R.string.btn_shizuku_installed);
             shizuku.setEnabled(false);
         } else {
-            shizuku.setText("Install Shizuku (for phone-only)");
+            shizuku.setText(R.string.btn_install_shizuku);
             shizuku.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     installShizuku();
@@ -1784,7 +1909,7 @@ public final class InstallActivity extends Activity {
 
         // Technical details — hidden by default, revealed by the toggle below.
         final Button details = new Button(this);
-        details.setText("Show details ▾");
+        details.setText(R.string.btn_show_details);
         root.addView(details, buttonParams(dp(16)));
 
         log = new TextView(this);
@@ -1806,7 +1931,7 @@ public final class InstallActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView support = new TextView(this);
-        support.setText("♥ Support UnknownAuto on Ko-fi");
+        support.setText(R.string.support_kofi);
         support.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         support.setTextColor(Color.rgb(0xC0, 0x3A, 0x3A));
         support.setGravity(Gravity.CENTER);
@@ -1827,7 +1952,7 @@ public final class InstallActivity extends Activity {
                 boolean show = scroll.getVisibility() != View.VISIBLE;
                 scroll.setVisibility(show ? View.VISIBLE : View.GONE);
                 spacer.setVisibility(show ? View.GONE : View.VISIBLE);
-                details.setText(show ? "Hide details ▴" : "Show details ▾");
+                details.setText(show ? R.string.btn_hide_details : R.string.btn_show_details);
                 if (show) {
                     scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
                 }

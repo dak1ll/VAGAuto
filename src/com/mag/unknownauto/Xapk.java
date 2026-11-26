@@ -1,5 +1,6 @@
 package com.mag.unknownauto;
 
+import android.content.Context;
 import android.os.Build;
 
 import org.json.JSONArray;
@@ -87,12 +88,18 @@ final class Xapk {
      * except those for CPU types the phone can't run, and the expansion files.
      */
     static Xapk extract(File src, File dir) throws IOException {
+        return extract(null, src, dir);
+    }
+
+    static Xapk extract(Context ctx, File src, File dir) throws IOException {
         deleteTree(dir);
         if (!dir.mkdirs()) {
-            throw new IOException("cannot create " + dir);
+            throw new IOException(ctx != null
+                    ? ctx.getString(R.string.xapk_err_mkdir, dir.getPath())
+                    : "cannot create " + dir);
         }
         try (ZipFile z = new ZipFile(src)) {
-            JSONObject manifest = readManifest(z);
+            JSONObject manifest = readManifest(ctx, z);
             String pkg = manifest != null ? manifest.optString("package_name", null) : null;
 
             // The APKs at the top of the zip, with the split id manifest.json gives each.
@@ -112,7 +119,9 @@ final class Xapk {
                 }
             }
             if (names.isEmpty()) {
-                throw new IOException("no APK inside");
+                throw new IOException(ctx != null
+                        ? ctx.getString(R.string.xapk_err_no_apk)
+                        : "no APK inside");
             }
             JSONArray splits = manifest != null ? manifest.optJSONArray("split_apks") : null;
             String baseName = null;
@@ -134,8 +143,10 @@ final class Xapk {
                 baseName = pickBase(names, pkg);
             }
             if (baseName == null) {
-                throw new IOException("can't tell which of its " + names.size()
-                        + " APKs is the base (no manifest.json)");
+                throw new IOException(ctx != null
+                        ? ctx.getString(R.string.xapk_err_no_base, names.size())
+                        : "can't tell which of its " + names.size()
+                                + " APKs is the base (no manifest.json)");
             }
 
             // Keep the CPU-type splits this phone runs, when the bundle has one for it.
@@ -193,7 +204,9 @@ final class Xapk {
                 m.matches();
                 File out = new File(obbDir, m.group(1) + "-" + m.group(2));
                 if (!obbDir.isDirectory() && !obbDir.mkdirs()) {
-                    throw new IOException("cannot create " + obbDir);
+                    throw new IOException(ctx != null
+                            ? ctx.getString(R.string.xapk_err_mkdir, obbDir.getPath())
+                            : "cannot create " + obbDir);
                 }
                 unzip(z, en, out);
                 x.obbs.add(new Obb(out, m.group(1), m.group(2)));
@@ -215,7 +228,7 @@ final class Xapk {
         return names.size() == 1 ? names.get(0) : null;
     }
 
-    private static JSONObject readManifest(ZipFile z) throws IOException {
+    private static JSONObject readManifest(Context ctx, ZipFile z) throws IOException {
         ZipEntry en = z.getEntry("manifest.json");
         if (en == null) {
             return null;
@@ -227,12 +240,16 @@ final class Xapk {
             while ((n = in.read(buf)) > 0) {
                 b.write(buf, 0, n);
                 if (b.size() > MAX_MANIFEST) {
-                    throw new IOException("manifest.json is too large");
+                    throw new IOException(ctx != null
+                            ? ctx.getString(R.string.xapk_err_manifest_large)
+                            : "manifest.json is too large");
                 }
             }
             return new JSONObject(b.toString("UTF-8"));
         } catch (org.json.JSONException ex) {
-            throw new IOException("manifest.json is not valid JSON");
+            throw new IOException(ctx != null
+                    ? ctx.getString(R.string.xapk_err_manifest_json)
+                    : "manifest.json is not valid JSON");
         }
     }
 
@@ -258,21 +275,35 @@ final class Xapk {
 
     /** "3 APKs (base + config.arm64_v8a, config.en)" style summary for the log. */
     String describe() {
+        return describe(null);
+    }
+
+    String describe(Context ctx) {
         StringBuilder b = new StringBuilder();
-        b.append(apks.size() == 1 ? "1 APK" : apks.size() + " APKs (base + ");
-        for (int i = 1; i < apks.size(); i++) {
-            String n = apks.get(i).getName();
-            b.append(i > 1 ? ", " : "").append(n.substring(0, n.length() - 4));
-        }
-        if (apks.size() > 1) {
-            b.append(")");
+        if (apks.size() == 1) {
+            b.append(ctx != null ? ctx.getString(R.string.xapk_desc_one) : "1 APK");
+        } else {
+            StringBuilder splits = new StringBuilder();
+            for (int i = 1; i < apks.size(); i++) {
+                String n = apks.get(i).getName();
+                splits.append(i > 1 ? ", " : "").append(n.substring(0, n.length() - 4));
+            }
+            b.append(ctx != null
+                    ? ctx.getString(R.string.xapk_desc_multi, apks.size(), splits.toString())
+                    : apks.size() + " APKs (base + " + splits + ")");
         }
         if (!obbs.isEmpty()) {
-            b.append(", ").append(obbs.size()).append(" OBB file").append(obbs.size() > 1 ? "s" : "");
+            b.append(ctx != null
+                    ? ctx.getResources().getQuantityString(
+                            R.plurals.xapk_desc_obb, obbs.size(), obbs.size())
+                    : ", " + obbs.size() + " OBB file" + (obbs.size() > 1 ? "s" : ""));
         }
         if (!skipped.isEmpty()) {
-            b.append("; skipped ").append(skipped.size()).append(" split")
-                    .append(skipped.size() > 1 ? "s" : "").append(" for other CPU types");
+            b.append(ctx != null
+                    ? ctx.getResources().getQuantityString(
+                            R.plurals.xapk_desc_skipped, skipped.size(), skipped.size())
+                    : "; skipped " + skipped.size() + " split"
+                            + (skipped.size() > 1 ? "s" : "") + " for other CPU types");
         }
         return b.toString();
     }
