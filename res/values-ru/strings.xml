@@ -100,6 +100,14 @@
     <string name="log_shizuku_bind_failed">Не удалось привязаться к Shizuku: %1$s</string>
     <string name="log_dropped_mark_shell">Установщик сбросил метку Play при запуске от shell. На некоторых прошивках она сохраняется только при обычном запуске; пробуем так один раз…</string>
     <string name="log_dropped_mark_app">Установщик сбросил метку Play при запуске из UnknownAuto. На некоторых прошивках она сохраняется только при запуске от shell; пробуем так один раз…</string>
+    <string name="log_shizuku_not_started_fallback">Shizuku не отвечает или не запущен — пробуем обычный запуск установщика…</string>
+    <string name="log_shizuku_userservice_timeout">Сервис Shizuku не ответил вовремя; пробуем прямой запуск команды через Shizuku…</string>
+    <string name="log_shizuku_launching_fg">просим Shizuku открыть установщик (%1$s) через окно приложения…</string>
+    <string name="log_installer_no_window">Окно установщика (%1$s) не открылось — пробуем следующий вариант…</string>
+    <string name="log_trying_backup_installer">Пробуем другой системный установщик (%1$s)…</string>
+    <string name="log_hyperos_shell_hint">Подсказка для Xiaomi / HyperOS: если запуск через Shizuku блокируется, проверьте «Для разработчиков» → «Отладка по USB (Настройки безопасности)», отключите ограничение фоновой активности для Shizuku и UnknownAuto и разрешите UnknownAuto «Всплывающие окна в фоне».</string>
+    <string name="log_trying_view_fallback">Пробуем резервный запуск установщика (ACTION_VIEW)…</string>
+    <string name="log_normal_installer_no_window">Системное окно установки не появилось. Проверьте разрешение «Установка неизвестных приложений» для UnknownAuto в настройках телефона (на Xiaomi также проверьте ограничения фона и всплывающих окон).</string>
     <string name="banner_one_more_step">…  Ещё один шаг\nПодтвердите обновление ещё раз.</string>
     <string name="log_start_shizuku_for_log">(Запустите Shizuku, чтобы увидеть причину из журнала установщика.)</string>
     <string name="log_installer_log_header">\nжурнал установщика:</string>

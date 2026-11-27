@@ -22,7 +22,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.util.TypedValue;
@@ -41,19 +43,24 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import rikka.shizuku.Shizuku;
+import rikka.shizuku.ShizukuRemoteProcess;
 
 /**
  * Installs an APK with the Google Play install-source attribution.
@@ -105,12 +112,19 @@ public final class InstallActivity extends Activity {
     private static final int REQ_PICK = 2;
     private static final int REQ_SESSION = 4;
     private static final int REQ_SHIZUKU = 3000;
+    private static final int SHELL_SERVICE_VERSION = 5;
+    private static final long BINDER_WAIT_TIMEOUT_MS = 1200L;
+    private static final long SHELL_BIND_TIMEOUT_MS = 3500L;
+    private static final long INSTALLER_WINDOW_TIMEOUT_MS = 2500L;
+    private static final int MAX_DIRECT_SHELL_OUTPUT = 256 * 1024;
     private static final String INCOMING = "incoming.apk"; // a picked file, copied into cache
     private static final String BUNDLE_DIR = "bundle";     // an XAPK's APKs and OBBs, unpacked
 
     private TextView log;
     private TextView banner;        // big, prominent success/failure line
     private ScrollView scroll;
+    private Button detailsButton;
+    private View detailsSpacer;
     private Button loadButton;      // "Load APK or XAPK…"
     private Button installButton;   // "Install <app> for Android Auto" (enabled only when staged)
     private Button mergeButton;     // "Merge into 1 APK (re-signs)" for split XAPK without root
@@ -121,11 +135,19 @@ public final class InstallActivity extends Activity {
     private long installedBefore;   // target's lastUpdateTime before this install; 0 = absent
     private long installStartedAt;  // when this install's first try began (start of its log)
     private boolean awaitingBinder; // staged and waiting for Shizuku's binder to connect
+    private boolean launchInFlight; // prevents stacked duplicate clicks during async Shizuku bind
     private boolean verifyPending;  // an install was launched; verify when we come back
     private boolean sawPause;       // the installer actually took the foreground
     private int launchGen;          // bumped per installer launch: a verify queued earlier is dropped
     private boolean viaShell;       // this attempt launched the installer as shell (Shizuku)
     private boolean retried;        // this install already tried the other launch path
+    private boolean triedViewFallback;
+    private boolean hyperOsHintPrinted;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingBinderTimeout;
+    private Runnable pendingLaunchWatchdog;
+    private int shellServiceTagSeq;
+    private volatile boolean preferDirectShizukuProcess;
     private Xapk bundle;            // the loaded XAPK when it has splits or OBBs; else null
     // Loads (copy, unpack, parse) run here in order, off the UI thread.
     private final java.util.concurrent.ExecutorService loader =
@@ -147,7 +169,8 @@ public final class InstallActivity extends Activity {
         public void onBinderReceived() {
             if (awaitingBinder) {
                 awaitingBinder = false;
-                shizukuProceed();
+                cancelBinderWaitTimeout();
+                runOnUiThread(() -> shizukuProceed());
             }
         }
     };
@@ -244,6 +267,15 @@ public final class InstallActivity extends Activity {
      * there fails with "Activity class … does not exist" (startActivity −92).
      */
     private ComponentName systemInstallerActivity() {
+        List<ComponentName> ordered = systemInstallerActivities();
+        return ordered.isEmpty() ? null : ordered.get(0);
+    }
+
+    /**
+     * Ordered list of system package installers eligible to handle APK installs:
+     * Google's first, then AOSP's, then OEM installers (e.g. Xiaomi MIUI/HyperOS), then others.
+     */
+    private List<ComponentName> systemInstallerActivities() {
         Intent probe = new Intent(Intent.ACTION_INSTALL_PACKAGE);
         probe.setDataAndType(ApkProvider.uriFor(), "application/vnd.android.package-archive");
         List<ResolveInfo> handlers;
@@ -251,31 +283,43 @@ public final class InstallActivity extends Activity {
             handlers = getPackageManager().queryIntentActivities(probe,
                     PackageManager.MATCH_DEFAULT_ONLY);
         } catch (Throwable t) {
-            return null;
+            return Collections.emptyList();
         }
-        ComponentName best = null;
-        int bestRank = Integer.MAX_VALUE;
+        List<ComponentName> sysComponents = new ArrayList<>();
+        List<String> sysPackages = new ArrayList<>();
         for (ResolveInfo ri : handlers) {
             String p = ri.activityInfo.packageName;
             if (!isSystemApp(p)) {
                 continue;
             }
-            int rank = GOOGLE_INSTALLER.equals(p) ? 0 : AOSP_INSTALLER.equals(p) ? 1 : 2;
-            if (rank < bestRank) {
-                best = new ComponentName(p, ri.activityInfo.name);
-                bestRank = rank;
-            }
+            sysComponents.add(new ComponentName(p, ri.activityInfo.name));
+            sysPackages.add(p);
         }
-        return best;
+        List<Integer> order = InstallerLaunchPolicy.orderInstallerIndices(sysPackages);
+        List<ComponentName> ranked = new ArrayList<>(order.size());
+        for (int idx : order) {
+            ranked.add(sysComponents.get(idx));
+        }
+        return ranked;
     }
 
     /** Grants read on the staged-APK URI to the system package installers. */
     private void grantToInstallers(Uri uri) {
-        // the shell path can't put a grant flag on its intent: grant the phone maker's
-        // installer here too, when that is the one that takes installs
-        ComponentName sys = systemInstallerActivity();
-        for (String p : new String[]{GOOGLE_INSTALLER, AOSP_INSTALLER, VENDING,
-                sys == null ? null : sys.getPackageName()}) {
+        grantToInstallers(uri, systemInstallerActivities());
+    }
+
+    private void grantToInstallers(Uri uri, List<ComponentName> installers) {
+        // the shell path can't put a grant flag on its intent: grant all system installers
+        // here too, including OEM backups such as Xiaomi's installer
+        List<String> pkgs = new ArrayList<>(Arrays.asList(GOOGLE_INSTALLER, AOSP_INSTALLER, VENDING));
+        if (installers != null) {
+            for (ComponentName cn : installers) {
+                if (cn != null) {
+                    pkgs.add(cn.getPackageName());
+                }
+            }
+        }
+        for (String p : pkgs) {
             if (p == null) {
                 continue;
             }
@@ -459,6 +503,7 @@ public final class InstallActivity extends Activity {
             return true;
         }
         print(getString(R.string.log_need_install_perm), Color.rgb(0xB0, 0x60, 0x00));
+        revealDetails();
         startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:" + getPackageName())));
         return false;
@@ -541,7 +586,25 @@ public final class InstallActivity extends Activity {
         Uri uri = ApkProvider.uriFor();
         grantToInstallers(uri);
 
-        Intent in = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+        Intent in = buildNormalInstallIntent(Intent.ACTION_INSTALL_PACKAGE, uri);
+        String pinned = systemInstallerFor(in);
+        if (pinned != null) {
+            in.setPackage(pinned);
+        }
+        if (startNormalInstallerIntent(in)) {
+            return;
+        }
+        if (pinned != null) {
+            in.setPackage(null);
+            if (startNormalInstallerIntent(in)) {
+                return;
+            }
+        }
+        tryNormalViewFallback(uri);
+    }
+
+    private Intent buildNormalInstallIntent(String action, Uri uri) {
+        Intent in = new Intent(action);
         in.setDataAndType(uri, "application/vnd.android.package-archive");
         in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
@@ -559,25 +622,72 @@ public final class InstallActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34) {
             in.putExtra("android.content.pm.extra.REQUEST_UPDATE_OWNERSHIP", true);
         }
-        String pinned = systemInstallerFor(in);
-        if (pinned != null) {
-            in.setPackage(pinned);
-        }
+        return in;
+    }
 
+    private boolean startNormalInstallerIntent(Intent in) {
+        cancelLaunchWatchdog();
         try {
             verifyPending = true;
             sawPause = false;
             viaShell = false;
-            launchGen++;
+            launchInFlight = true;
+            final int gen = ++launchGen;
             if (!retried) { // a retry keeps the first try's start, so the log shows both
                 installStartedAt = System.currentTimeMillis();
             }
             startActivityForResult(in, REQ_INSTALL);
             print(getString(R.string.log_tap_install));
+            scheduleNormalLaunchWatchdog(gen);
+            return true;
         } catch (Exception e) {
+            verifyPending = false;
+            launchInFlight = false;
             print(getString(R.string.log_no_installer_handled, String.valueOf(e.getMessage())),
                     Color.RED);
+            revealDetails();
+            return false;
         }
+    }
+
+    private boolean tryNormalViewFallback(Uri uri) {
+        if (triedViewFallback) {
+            return false;
+        }
+        triedViewFallback = true;
+        print(getString(R.string.log_trying_view_fallback), Color.rgb(0xB0, 0x60, 0x00));
+        Intent view = buildNormalInstallIntent(Intent.ACTION_VIEW, uri);
+        String pinned = systemInstallerFor(view);
+        if (pinned != null) {
+            view.setPackage(pinned);
+        }
+        if (startNormalInstallerIntent(view)) {
+            return true;
+        }
+        if (pinned != null) {
+            view.setPackage(null);
+            return startNormalInstallerIntent(view);
+        }
+        return false;
+    }
+
+    private void scheduleNormalLaunchWatchdog(final int gen) {
+        cancelLaunchWatchdog();
+        pendingLaunchWatchdog = () -> {
+            pendingLaunchWatchdog = null;
+            if (gen != launchGen || !verifyPending || sawPause) {
+                return;
+            }
+            verifyPending = false;
+            launchInFlight = false;
+            print(getString(R.string.log_normal_installer_no_window),
+                    Color.rgb(0xB0, 0x60, 0x00));
+            revealDetails();
+            if (!triedViewFallback && staged != null) {
+                tryNormalViewFallback(ApkProvider.uriFor());
+            }
+        };
+        mainHandler.postDelayed(pendingLaunchWatchdog, INSTALLER_WINDOW_TIMEOUT_MS);
     }
 
     /**
@@ -659,6 +769,8 @@ public final class InstallActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        cancelLaunchWatchdog();
+        launchInFlight = false;
         if (verifyPending) {
             sawPause = true; // the installer / Play Protect took the foreground
         }
@@ -667,12 +779,13 @@ public final class InstallActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        launchInFlight = false;
         if (verifyPending && sawPause) {
             verifyPending = false;
             sawPause = false;
             // let PackageManager settle after the install completes
             final int gen = launchGen;
-            new android.os.Handler(getMainLooper()).postDelayed(() -> {
+            mainHandler.postDelayed(() -> {
                 if (gen == launchGen) {
                     verify();
                 }
@@ -692,19 +805,43 @@ public final class InstallActivity extends Activity {
         if (staged == null || targetPackage == null) {
             return false;
         }
+        cancelBinderWaitTimeout();
+        cancelLaunchWatchdog();
         try {
             if (Shizuku.pingBinder()) {
+                awaitingBinder = false;
+                launchInFlight = true;
                 shizukuProceed();
                 return true;
             }
             if (!isShizukuInstalled()) {
                 return false; // no Shizuku at all -> caller falls back to the app path
             }
-            // Binder not connected yet. Wait for it (sticky listener calls shizukuProceed).
+            // Binder not connected yet (either starting up or Shizuku is stopped).
+            // Wait briefly for the sticky listener, then fall back cleanly.
             awaitingBinder = true;
+            launchInFlight = true;
+            final int expectedGen = ++launchGen;
             print(getString(R.string.log_shizuku_connecting), Color.rgb(0xB0, 0x60, 0x00));
-            return true; // took over; do not fall back to the app path
+            pendingBinderTimeout = () -> {
+                pendingBinderTimeout = null;
+                if (!awaitingBinder || launchGen != expectedGen) {
+                    return;
+                }
+                awaitingBinder = false;
+                launchInFlight = false;
+                print(getString(R.string.log_shizuku_not_started_fallback),
+                        Color.rgb(0xB0, 0x60, 0x00));
+                revealDetails();
+                if (ensureInstallPermission()) {
+                    launchInstaller();
+                }
+            };
+            mainHandler.postDelayed(pendingBinderTimeout, BINDER_WAIT_TIMEOUT_MS);
+            return true; // took over; falls back automatically after timeout if binder is down
         } catch (Throwable t) {
+            awaitingBinder = false;
+            launchInFlight = false;
             print(getString(R.string.log_shizuku_unavailable, String.valueOf(t.getMessage())),
                     Color.rgb(0xB0, 0x60, 0x00));
             return false;
@@ -758,9 +895,13 @@ public final class InstallActivity extends Activity {
         try {
             if (Shizuku.isPreV11()) {
                 print(getString(R.string.log_shizuku_old), Color.rgb(0xB0, 0x60, 0x00));
+                revealDetails();
+                launchInFlight = false;
+                shellLaunchFailed();
                 return;
             }
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                launchInFlight = false;
                 Shizuku.addRequestPermissionResultListener(permListener);
                 Shizuku.requestPermission(REQ_SHIZUKU);
                 print(getString(R.string.log_shizuku_request_perm));
@@ -768,7 +909,10 @@ public final class InstallActivity extends Activity {
             }
             runViaShizuku();
         } catch (Throwable t) {
+            launchInFlight = false;
             print(getString(R.string.log_shizuku_error, String.valueOf(t.getMessage())), Color.RED);
+            revealDetails();
+            shellLaunchFailed();
         }
     }
 
@@ -781,9 +925,13 @@ public final class InstallActivity extends Activity {
             }
             Shizuku.removeRequestPermissionResultListener(this);
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                launchInFlight = true;
                 runViaShizuku();
             } else {
+                launchInFlight = false;
                 print(getString(R.string.log_shizuku_perm_denied), Color.RED);
+                revealDetails();
+                shellLaunchFailed();
             }
         }
     };
@@ -795,49 +943,153 @@ public final class InstallActivity extends Activity {
         // with this activity as the result target instead: the caller is UnknownAuto (it
         // declares the permission, so it needs "Install unknown apps") and the launcher is
         // the shell (so the Play name is kept). Android 15+ checks the launcher only.
-        final boolean asResult = Build.VERSION.SDK_INT <= 34;
-        if (asResult && !ensureInstallPermission()) {
+        final boolean asResultFirst = Build.VERSION.SDK_INT <= 34;
+        if (asResultFirst && !ensureInstallPermission()) {
+            launchInFlight = false;
             return;
         }
-        ComponentName target = systemInstallerActivity();
-        if (target == null) {
+        List<ComponentName> installers = systemInstallerActivities();
+        if (installers.isEmpty()) {
             print(getString(R.string.log_no_system_installer), Color.rgb(0xB0, 0x60, 0x00));
+            revealDetails();
             shellLaunchFailed();
             return;
         }
-        grantToInstallers(ApkProvider.uriFor());
-        print(getString(R.string.log_shizuku_launching, target.getPackageName()));
-        print(getString(R.string.log_shizuku_tap_hint));
-        verifyPending = true;
-        sawPause = false;
-        viaShell = true;
-        launchGen++;
+        grantToInstallers(ApkProvider.uriFor(), installers);
         if (!retried) { // a retry keeps the first try's start, so the log shows both
             installStartedAt = System.currentTimeMillis();
         }
-        if (asResult) {
-            final Intent in = shellInstallIntent(target);
-            final IBinder self = getWindow().getAttributes().token; // this activity's token
-            withShell(s -> s.startForResult(in, self, REQ_INSTALL), out -> {
-                if ("ok".equals(out)) {
-                    print(getString(R.string.log_installer_launched_shell));
-                } else {
-                    print(getString(R.string.log_installer_launch_failed, String.valueOf(out)),
-                            Color.RED);
-                    shellLaunchFailed();
-                }
-            });
+        launchInFlight = true;
+        tryShizukuCandidate(installers, 0, asResultFirst);
+    }
+
+    private void tryShizukuCandidate(final List<ComponentName> installers, final int idx,
+            final boolean foregroundToken) {
+        if (idx >= installers.size()) {
+            shellLaunchFailed();
             return;
         }
-        shell(installerCommand(target), out -> {
-            if (out == null || out.contains("Error") || out.contains("[exit ")) {
+        final ComponentName target = installers.get(idx);
+        if (idx > 0 && !foregroundToken) {
+            print(getString(R.string.log_trying_backup_installer, target.getPackageName()),
+                    Color.rgb(0xB0, 0x60, 0x00));
+        }
+        if (foregroundToken) {
+            launchShizukuForeground(installers, idx, target);
+        } else {
+            launchShizukuAmStart(installers, idx, target);
+        }
+    }
+
+    private void launchShizukuForeground(final List<ComponentName> installers, final int idx,
+            final ComponentName target) {
+        final int expectedGen = ++launchGen;
+        print(getString(Build.VERSION.SDK_INT <= 34
+                ? R.string.log_shizuku_launching
+                : R.string.log_shizuku_launching_fg, target.getPackageName()));
+        print(getString(R.string.log_shizuku_tap_hint));
+        final Intent in = shellInstallIntent(target);
+        final IBinder self = getWindow() != null ? getWindow().getAttributes().token : null;
+        if (self == null) {
+            advanceShizukuCandidate(installers, idx, true);
+            return;
+        }
+        withShell(s -> s.startForResult(in, self, REQ_INSTALL), () -> {
+            if (launchGen != expectedGen) {
+                return;
+            }
+            verifyPending = true;
+            sawPause = false;
+            viaShell = true;
+        }, out -> {
+            if (launchGen != expectedGen) {
+                return;
+            }
+            if ("ok".equals(out)) {
+                print(getString(R.string.log_installer_launched_shell));
+                scheduleShellLaunchWatchdog(expectedGen, installers, idx, true);
+            } else {
+                verifyPending = false;
+                sawPause = false;
                 print(getString(R.string.log_installer_launch_failed, String.valueOf(out)),
                         Color.RED);
-                shellLaunchFailed();
-            } else {
-                print(getString(R.string.log_installer_launched_shell));
+                revealDetails();
+                maybePrintHyperOsHint();
+                advanceShizukuCandidate(installers, idx, true);
             }
         });
+    }
+
+    private void launchShizukuAmStart(final List<ComponentName> installers, final int idx,
+            final ComponentName target) {
+        final int expectedGen = ++launchGen;
+        print(getString(R.string.log_shizuku_launching, target.getPackageName()));
+        print(getString(R.string.log_shizuku_tap_hint));
+        shell(installerCommand(target), () -> {
+            if (launchGen != expectedGen) {
+                return;
+            }
+            verifyPending = true;
+            sawPause = false;
+            viaShell = true;
+        }, out -> {
+            if (launchGen != expectedGen) {
+                return;
+            }
+            if (InstallerLaunchPolicy.isShellLaunchOutputError(out)) {
+                verifyPending = false;
+                sawPause = false;
+                print(getString(R.string.log_installer_launch_failed, String.valueOf(out)),
+                        Color.RED);
+                revealDetails();
+                maybePrintHyperOsHint();
+                advanceShizukuCandidate(installers, idx, false);
+            } else {
+                print(getString(R.string.log_installer_launched_shell));
+                scheduleShellLaunchWatchdog(expectedGen, installers, idx, false);
+            }
+        });
+    }
+
+    private void scheduleShellLaunchWatchdog(final int gen, final List<ComponentName> installers,
+            final int idx, final boolean triedForeground) {
+        cancelLaunchWatchdog();
+        pendingLaunchWatchdog = () -> {
+            pendingLaunchWatchdog = null;
+            if (gen != launchGen || !verifyPending || sawPause) {
+                return;
+            }
+            verifyPending = false;
+            print(getString(R.string.log_installer_no_window,
+                    installers.get(idx).getPackageName()), Color.rgb(0xB0, 0x60, 0x00));
+            revealDetails();
+            maybePrintHyperOsHint();
+            advanceShizukuCandidate(installers, idx, triedForeground);
+        };
+        mainHandler.postDelayed(pendingLaunchWatchdog, INSTALLER_WINDOW_TIMEOUT_MS);
+    }
+
+    private void advanceShizukuCandidate(final List<ComponentName> installers, final int idx,
+            final boolean justTriedForeground) {
+        if (!justTriedForeground && Build.VERSION.SDK_INT >= 35
+                && !preferDirectShizukuProcess
+                && getPackageManager().canRequestPackageInstalls()) {
+            tryShizukuCandidate(installers, idx, true);
+            return;
+        }
+        if (idx + 1 < installers.size()) {
+            tryShizukuCandidate(installers, idx + 1, Build.VERSION.SDK_INT <= 34);
+            return;
+        }
+        shellLaunchFailed();
+    }
+
+    private void maybePrintHyperOsHint() {
+        if (!hyperOsHintPrinted
+                && InstallerLaunchPolicy.isXiaomiFamily(Build.MANUFACTURER, Build.BRAND)) {
+            hyperOsHintPrinted = true;
+            print(getString(R.string.log_hyperos_shell_hint), Color.rgb(0xB0, 0x60, 0x00));
+        }
     }
 
     /**
@@ -846,12 +1098,18 @@ public final class InstallActivity extends Activity {
      * phone kept the Play mark.
      */
     private void shellLaunchFailed() {
+        cancelLaunchWatchdog();
         verifyPending = false;
+        sawPause = false;
+        launchInFlight = false;
         launchGen++; // drop a verify queued by the failed launch's cancelled result
         if (retried) {
+            revealDetails();
             return;
         }
         retried = true;
+        revealDetails();
+        maybePrintHyperOsHint();
         print(getString(R.string.log_trying_normal_way), Color.rgb(0xB0, 0x60, 0x00));
         if (ensureInstallPermission()) {
             launchInstaller();
@@ -868,20 +1126,60 @@ public final class InstallActivity extends Activity {
 
     /** Runs argv as the shell user through Shizuku; done gets its output on the UI thread. */
     private void shell(final String[] cmd, final ShellDone done) {
-        withShell(s -> s.run(cmd), done);
+        shell(cmd, null, done);
+    }
+
+    private void shell(final String[] cmd, final Runnable onBeforeExec, final ShellDone done) {
+        if (preferDirectShizukuProcess) {
+            runDirectShizukuProcessAsync(cmd, onBeforeExec, done);
+            return;
+        }
+        withShell(s -> s.run(cmd), onBeforeExec, out -> {
+            if (out == null) {
+                preferDirectShizukuProcess = true;
+                print(getString(R.string.log_shizuku_userservice_timeout),
+                        Color.rgb(0xB0, 0x60, 0x00));
+                runDirectShizukuProcessAsync(cmd, onBeforeExec, done);
+            } else {
+                done.done(out);
+            }
+        });
+    }
+
+    private void withShell(final ShellCall call, final ShellDone done) {
+        withShell(call, null, done);
     }
 
     /**
-     * Binds the shell-user service through Shizuku and makes one call on it; done gets
-     * its return value on the UI thread (null also when the call itself failed).
+     * Binds the shell-user service through Shizuku with a bounded timeout and makes one call on it;
+     * done gets its return value on the UI thread (null if bind/call timed out or failed).
      */
-    private void withShell(final ShellCall call, final ShellDone done) {
+    private void withShell(final ShellCall call, final Runnable onBeforeExec, final ShellDone done) {
+        final String tag = shellServiceTagSeq == 0 ? "shell" : "shell-" + shellServiceTagSeq;
         final Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(
                 new ComponentName(getPackageName(), ShellService.class.getName()))
-                .daemon(false).processNameSuffix("shell").debuggable(false).version(4);
+                .daemon(false).processNameSuffix("shell").tag(tag)
+                .debuggable(false).version(SHELL_SERVICE_VERSION);
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final ServiceConnection[] connHolder = new ServiceConnection[1];
+        final Runnable bindTimeout = () -> {
+            if (settled.compareAndSet(false, true)) {
+                shellServiceTagSeq++;
+                unbindUserServiceQuietly(args, connHolder[0]);
+                done.done(null);
+            }
+        };
         final ServiceConnection conn = new ServiceConnection() {
             @Override
             public void onServiceConnected(ComponentName name, final IBinder binder) {
+                mainHandler.removeCallbacks(bindTimeout);
+                if (!settled.compareAndSet(false, true)) {
+                    unbindUserServiceQuietly(args, this);
+                    return;
+                }
+                if (onBeforeExec != null) {
+                    onBeforeExec.run();
+                }
                 final ServiceConnection self = this;
                 new Thread(() -> {
                     String out;
@@ -892,23 +1190,137 @@ public final class InstallActivity extends Activity {
                     }
                     final String o = out;
                     runOnUiThread(() -> done.done(o));
-                    try {
-                        Shizuku.unbindUserService(args, self, true);
-                    } catch (Throwable ignore) {
-                        // best effort
-                    }
+                    unbindUserServiceQuietly(args, self);
                 }).start();
             }
 
             @Override
             public void onServiceDisconnected(ComponentName name) {
+                mainHandler.removeCallbacks(bindTimeout);
+                if (settled.compareAndSet(false, true)) {
+                    shellServiceTagSeq++;
+                    unbindUserServiceQuietly(args, this);
+                    runOnUiThread(() -> done.done(null));
+                }
+            }
+
+            @Override
+            public void onBindingDied(ComponentName name) {
+                onServiceDisconnected(name);
+            }
+
+            @Override
+            public void onNullBinding(ComponentName name) {
+                onServiceDisconnected(name);
             }
         };
+        connHolder[0] = conn;
+        mainHandler.postDelayed(bindTimeout, SHELL_BIND_TIMEOUT_MS);
         try {
             Shizuku.bindUserService(args, conn);
         } catch (Throwable t) {
-            print(getString(R.string.log_shizuku_bind_failed, String.valueOf(t.getMessage())),
-                    Color.RED);
+            mainHandler.removeCallbacks(bindTimeout);
+            if (settled.compareAndSet(false, true)) {
+                shellServiceTagSeq++;
+                print(getString(R.string.log_shizuku_bind_failed, String.valueOf(t.getMessage())),
+                        Color.RED);
+                done.done(null);
+            }
+        }
+    }
+
+    private static void unbindUserServiceQuietly(Shizuku.UserServiceArgs args,
+            ServiceConnection conn) {
+        if (conn == null) {
+            return;
+        }
+        try {
+            Shizuku.unbindUserService(args, conn, true);
+        } catch (Throwable ignore) {
+            // best effort
+        }
+    }
+
+    private void runDirectShizukuProcessAsync(final String[] cmd, final Runnable onBeforeExec,
+            final ShellDone done) {
+        if (onBeforeExec != null) {
+            onBeforeExec.run();
+        }
+        new Thread(() -> {
+            String out = execShizukuRemoteProcess(cmd);
+            runOnUiThread(() -> done.done(out));
+        }).start();
+    }
+
+    private static String execShizukuRemoteProcess(String[] cmd) {
+        Process proc = null;
+        try {
+            Method m = Shizuku.class.getDeclaredMethod(
+                    "newProcess", String[].class, String[].class, String.class);
+            m.setAccessible(true);
+            proc = (Process) m.invoke(null, cmd, null, null);
+            if (proc == null) {
+                return null;
+            }
+            final Process p = proc;
+            final ByteArrayOutputStream combined = new ByteArrayOutputStream();
+            Thread errThread = new Thread(() -> drainStreamCapped(p.getErrorStream(), combined));
+            errThread.start();
+            drainStreamCapped(p.getInputStream(), combined);
+            boolean finished = p instanceof ShizukuRemoteProcess
+                    ? ((ShizukuRemoteProcess) p).waitForTimeout(4, TimeUnit.SECONDS)
+                    : p.waitFor(4, TimeUnit.SECONDS);
+            errThread.join(500);
+            if (!finished) {
+                p.destroy();
+                return "[exit -1] timeout";
+            }
+            int code = p.exitValue();
+            String s = combined.toString("UTF-8");
+            return code == 0 ? s : s + "\n[exit " + code + "]";
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (proc != null) {
+                try {
+                    proc.destroy();
+                } catch (Throwable ignore) {
+                    // best effort
+                }
+            }
+        }
+    }
+
+    private static void drainStreamCapped(InputStream in, ByteArrayOutputStream out) {
+        if (in == null) {
+            return;
+        }
+        byte[] buf = new byte[4096];
+        try {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                synchronized (out) {
+                    if (out.size() < MAX_DIRECT_SHELL_OUTPUT) {
+                        out.write(buf, 0, Math.min(n, MAX_DIRECT_SHELL_OUTPUT - out.size()));
+                    }
+                }
+            }
+        } catch (IOException ignore) {
+            // stream closed
+        }
+    }
+
+    private void cancelBinderWaitTimeout() {
+        if (pendingBinderTimeout != null) {
+            mainHandler.removeCallbacks(pendingBinderTimeout);
+            pendingBinderTimeout = null;
+        }
+    }
+
+    private void cancelLaunchWatchdog() {
+        if (pendingLaunchWatchdog != null) {
+            mainHandler.removeCallbacks(pendingLaunchWatchdog);
+            pendingLaunchWatchdog = null;
         }
     }
 
@@ -1656,6 +2068,8 @@ public final class InstallActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelBinderWaitTimeout();
+        cancelLaunchWatchdog();
         loader.shutdown();
         try {
             Shizuku.removeRequestPermissionResultListener(permListener);
@@ -1794,6 +2208,24 @@ public final class InstallActivity extends Activity {
             banner.setTextColor(color);
             banner.setVisibility(View.VISIBLE);
         });
+        if (color == Color.RED) {
+            revealDetails();
+        }
+    }
+
+    private void revealDetails() {
+        runOnUiThread(() -> {
+            if (scroll != null && scroll.getVisibility() != View.VISIBLE) {
+                scroll.setVisibility(View.VISIBLE);
+                if (detailsSpacer != null) {
+                    detailsSpacer.setVisibility(View.GONE);
+                }
+                if (detailsButton != null) {
+                    detailsButton.setText(R.string.btn_hide_details);
+                }
+                scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+            }
+        });
     }
 
     private void toast(String s) {
@@ -1802,6 +2234,12 @@ public final class InstallActivity extends Activity {
 
     /** Drops any loaded APK and disables the Install button (e.g. after a failed load). */
     private void clearStaged() {
+        cancelBinderWaitTimeout();
+        cancelLaunchWatchdog();
+        awaitingBinder = false;
+        launchInFlight = false;
+        verifyPending = false;
+        sawPause = false;
         staged = null;
         stagedInfo = null;
         targetPackage = null;
@@ -1910,8 +2348,13 @@ public final class InstallActivity extends Activity {
                     print(getString(R.string.log_nothing_loaded), Color.rgb(0xB0, 0x60, 0x00));
                     return;
                 }
+                if (launchInFlight || merging) {
+                    return;
+                }
                 banner.setVisibility(View.GONE);
                 retried = false;
+                triedViewFallback = false;
+                hyperOsHintPrinted = false;
                 splitInstall = false;
                 if (!preflight()) {
                     return;
@@ -1956,9 +2399,9 @@ public final class InstallActivity extends Activity {
         root.addView(shizuku, buttonParams(dp(16)));
 
         // Technical details — hidden by default, revealed by the toggle below.
-        final Button details = new Button(this);
-        details.setText(R.string.btn_show_details);
-        root.addView(details, buttonParams(dp(16)));
+        detailsButton = new Button(this);
+        detailsButton.setText(R.string.btn_show_details);
+        root.addView(detailsButton, buttonParams(dp(16)));
 
         log = new TextView(this);
         log.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -1974,8 +2417,8 @@ public final class InstallActivity extends Activity {
         root.addView(scroll, lp);
 
         // Keeps the support link at the bottom while the details are hidden.
-        final View spacer = new View(this);
-        root.addView(spacer, new LinearLayout.LayoutParams(
+        detailsSpacer = new View(this);
+        root.addView(detailsSpacer, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView support = new TextView(this);
@@ -1995,12 +2438,12 @@ public final class InstallActivity extends Activity {
         });
         root.addView(support);
 
-        details.setOnClickListener(new View.OnClickListener() {
+        detailsButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 boolean show = scroll.getVisibility() != View.VISIBLE;
                 scroll.setVisibility(show ? View.VISIBLE : View.GONE);
-                spacer.setVisibility(show ? View.GONE : View.VISIBLE);
-                details.setText(show ? R.string.btn_hide_details : R.string.btn_show_details);
+                detailsSpacer.setVisibility(show ? View.GONE : View.VISIBLE);
+                detailsButton.setText(show ? R.string.btn_hide_details : R.string.btn_show_details);
                 if (show) {
                     scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
                 }

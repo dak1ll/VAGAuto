@@ -96,6 +96,14 @@
     <string name="log_shizuku_bind_failed">Shizuku bind failed: %1$s</string>
     <string name="log_dropped_mark_shell">The installer dropped the Play mark when started as shell. Some Android builds keep it only the other way; trying that once…</string>
     <string name="log_dropped_mark_app">The installer dropped the Play mark when started by UnknownAuto. Some Android builds keep it only the other way; trying that once…</string>
+    <string name="log_shizuku_not_started_fallback">Shizuku did not respond — trying the normal installer launch…</string>
+    <string name="log_shizuku_userservice_timeout">Shizuku shell service timed out; trying direct shell command…</string>
+    <string name="log_shizuku_launching_fg">asking Shizuku to open installer (%1$s) via foreground token…</string>
+    <string name="log_installer_no_window">Installer (%1$s) did not open a window — trying next option…</string>
+    <string name="log_trying_backup_installer">Trying another system installer (%1$s)…</string>
+    <string name="log_hyperos_shell_hint">Xiaomi / HyperOS tip: if Shizuku shell launch is blocked, check Developer options → “USB debugging (Security settings)”, disable battery restrictions for Shizuku and UnknownAuto, or allow “Display pop-up windows while running in the background” for UnknownAuto.</string>
+    <string name="log_trying_view_fallback">Trying fallback ACTION_VIEW installer intent…</string>
+    <string name="log_normal_installer_no_window">The system installer window did not open. Check “Install unknown apps” for UnknownAuto in system settings (on Xiaomi also check MIUI battery/popup restrictions).</string>
     <string name="banner_one_more_step">…  One more step\nConfirm the update once more.</string>
     <string name="log_start_shizuku_for_log">(Start Shizuku to see the installer\'s own reason here.)</string>
     <string name="log_installer_log_header">\ninstaller log:</string>

@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Runs in the Shizuku-spawned process, which has the <b>shell</b> user's identity
@@ -49,7 +50,13 @@ public final class ShellService extends IShellService.Stub {
                     out.write(buf, 0, Math.min(n, MAX_OUTPUT - out.size()));
                 }
             }
-            int code = p.waitFor();
+            boolean finished = p.waitFor(6, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                String s = out.toString("UTF-8");
+                return (s.isEmpty() ? "" : s + "\n") + "[exit -1] timeout";
+            }
+            int code = p.exitValue();
             String s = out.toString("UTF-8");
             return code == 0 ? s : s + "\n[exit " + code + "]";
         } catch (Throwable t) {
